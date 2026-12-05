@@ -56,6 +56,17 @@ class MediaProvider extends ChangeNotifier {
   bool isGridView = false;
   bool sortAscending = true;
 
+  FilterOptionGroup _buildFilterOption() {
+    return FilterOptionGroup(
+      orders: [
+        const OrderOption(
+          type: OrderOptionType.createDate,
+          asc: false,
+        ),
+      ],
+    );
+  }
+
   Future<void> init() async {
     await _loadRecentHistory();
     await loadMedia();
@@ -98,38 +109,53 @@ class MediaProvider extends ChangeNotifier {
       diagnosticLog = 'Step 3: Scanning video folders via MediaStore...';
       notifyListeners();
 
+      final filterOption = _buildFilterOption();
+
       final paths = await PhotoManager.getAssetPathList(
         type: RequestType.video,
         hasAll: true,
+        filterOption: filterOption,
       );
 
       final List<AssetPathEntity> cleanFolders = [];
       final Map<String, int> counts = {};
+      List<AssetEntity> collectedVideos = [];
 
       for (final path in paths) {
-        final count = await path.assetCountAsync;
-        if (count > 0) {
-          if (path.isAll) {
-            allVideos = await path.getAssetListPaged(page: 0, size: 500);
-          } else {
-            cleanFolders.add(path);
-            counts[path.id] = count;
+        try {
+          final count = await path.assetCountAsync;
+          if (count > 0) {
+            if (path.isAll) {
+              collectedVideos = await path.getAssetListPaged(page: 0, size: 500);
+            } else {
+              cleanFolders.add(path);
+              counts[path.id] = count;
+            }
           }
+        } catch (folderErr) {
+          debugPrint('Folder "${path.name}" skipped due to query error: $folderErr');
         }
       }
 
+      allVideos = collectedVideos;
       videoFolders = cleanFolders;
       folderCounts = counts;
 
       diagnosticLog = 'Step 4: Scanning audio tracks...';
       notifyListeners();
 
-      final audioPaths = await PhotoManager.getAssetPathList(
-        type: RequestType.audio,
-        hasAll: true,
-      );
-      if (audioPaths.isNotEmpty) {
-        allAudios = await audioPaths.first.getAssetListPaged(page: 0, size: 500);
+      try {
+        final audioPaths = await PhotoManager.getAssetPathList(
+          type: RequestType.audio,
+          hasAll: true,
+          filterOption: filterOption,
+        );
+        if (audioPaths.isNotEmpty) {
+          allAudios =
+              await audioPaths.first.getAssetListPaged(page: 0, size: 500);
+        }
+      } catch (audioErr) {
+        debugPrint('Audio scan error: $audioErr');
       }
 
       diagnosticLog =
@@ -209,11 +235,11 @@ class MediaProvider extends ChangeNotifier {
     }
   }
 
-int getSavedPositionMs(String path) {
-final match = recentlyWatched.where((e) => e.path == path);
-if (match.isNotEmpty) {
-  return match.first.positionMs;
-}
-return 0;
-}
+  int getSavedPositionMs(String path) {
+    final match = recentlyWatched.where((e) => e.path == path);
+    if (match.isNotEmpty) {
+      return match.first.positionMs;
+    }
+    return 0;
+  }
 }
