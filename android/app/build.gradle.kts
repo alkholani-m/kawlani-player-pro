@@ -6,7 +6,7 @@
 
 android {
     namespace = "com.alkawlani.kawlani_player"
-    compileSdk = 35
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -17,7 +17,7 @@ android {
     defaultConfig {
         applicationId = "com.alkawlani.kawlani_player"
         minSdk = 23
-        targetSdk = 35
+        targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         multiDexEnabled = true
@@ -41,3 +41,4 @@ kotlin {
 flutter {
     source = "../.."
 }
+
