@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import '../core/services/app_lock_service.dart';
+import '../main.dart';
 import 'home_screen.dart';
+import 'settings_screen.dart';
 
 class LockScreen extends StatefulWidget {
   const LockScreen({super.key});
@@ -10,180 +12,222 @@ class LockScreen extends StatefulWidget {
 }
 
 class _LockScreenState extends State<LockScreen> {
-  String _enteredPin = '';
-  String _errorMessage = '';
+  final TextEditingController _pinController = TextEditingController();
+  final List<int> _drawnPattern = [];
+
+  bool _pinEnabled = false;
+  bool _patternEnabled = false;
+  String? _savedPattern;
+  String? _errorMessage;
 
   @override
   void initState() {
     super.initState();
-    _tryBiometric();
+    _initLockMethods();
   }
 
-  Future<void> _tryBiometric() async {
-    final success = await AppLockService.authenticateBiometric();
-    if (success && mounted) {
-      _unlockSuccess();
+  Future<void> _initLockMethods() async {
+    try {
+      final pin = await AppLockService.isLockEnabled();
+      final patEnabled = await AppThemeController.isPatternEnabled();
+      final patSeq = await AppThemeController.getSavedPattern();
+      if (!mounted) return;
+      setState(() {
+        _pinEnabled = pin;
+        _patternEnabled = patEnabled && (patSeq != null && patSeq.isNotEmpty);
+        _savedPattern = patSeq;
+      });
+    } catch (e, st) {
+      globalCrashNotifier.value = 'LOCK SCREEN INIT ERROR:\n$e\n\n$st';
     }
   }
 
-  void _unlockSuccess() {
-    Navigator.of(context).pushReplacement(
+  void _unlockApp() {
+    Navigator.pushReplacement(
+      context,
       MaterialPageRoute(builder: (_) => const HomeScreen()),
     );
   }
 
-  void _onDigitTap(String digit) async {
-    if (_enteredPin.length >= 4) return;
-    setState(() {
-      _enteredPin += digit;
-      _errorMessage = '';
-    });
-
-    if (_enteredPin.length == 4) {
-      final valid = await AppLockService.verifyPin(_enteredPin);
+  Future<void> _verifyPin() async {
+    try {
+      final valid = await AppLockService.verifyPin(_pinController.text);
       if (valid) {
-        if (mounted) _unlockSuccess();
+        if (mounted) _unlockApp();
       } else {
-        setState(() {
-          _enteredPin = '';
-          _errorMessage = 'Incorrect PIN. Try again.';
-        });
+        if (mounted) {
+          setState(() => _errorMessage = 'Incorrect PIN code.');
+        }
       }
+    } catch (e, st) {
+      globalCrashNotifier.value = 'PIN VERIFY ERROR:\n$e\n\n$st';
     }
   }
 
-  void _onBackspace() {
-    if (_enteredPin.isEmpty) return;
+  void _onPatternNodeTap(int node) {
     setState(() {
-      _enteredPin = _enteredPin.substring(0, _enteredPin.length - 1);
+      _errorMessage = null;
+      if (!_drawnPattern.contains(node)) {
+        _drawnPattern.add(node);
+      }
     });
+
+    final currentSeq = _drawnPattern.join('-');
+    if (_savedPattern != null && currentSeq == _savedPattern) {
+      _unlockApp();
+    } else if (_drawnPattern.length >= 9) {
+      setState(() {
+        _errorMessage = 'Incorrect pattern. Try again.';
+        _drawnPattern.clear();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _pinController.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final accent = AppThemeController.activeTheme.value.primaryColor;
+    final cardColor = AppThemeController.activeTheme.value.surfaceColor;
+
     return Scaffold(
-      backgroundColor: const Color(0xFF0E1211),
       body: SafeArea(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Spacer(),
-            Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                shape: BoxShape.circle,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            children: [
+              const SizedBox(height: 24),
+              Icon(Icons.lock_rounded, color: accent, size: 54),
+              const SizedBox(height: 12),
+              const Text(
+                'KAWLANI Player Locked',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
-              child: const Icon(
-                Icons.lock_rounded,
-                color: Color(0xFF10B981),
-                size: 42,
-              ),
-            ),
-            const SizedBox(height: 16),
-            const Text(
-              'KAWLANI PLAYER',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 1.5,
-              ),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Enter your 4-digit PIN to continue',
-              style: TextStyle(color: Colors.white60, fontSize: 14),
-            ),
-            const SizedBox(height: 28),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: List.generate(4, (index) {
-                final filled = index < _enteredPin.length;
-                return Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 10),
-                  width: 16,
-                  height: 16,
+              if (_errorMessage != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _errorMessage!,
+                  style: const TextStyle(color: Colors.redAccent, fontSize: 13),
+                ),
+              ],
+              if (_patternEnabled) ...[
+                const SizedBox(height: 24),
+                Text(
+                  _drawnPattern.isEmpty
+                      ? 'Draw your unlock pattern'
+                      : 'Dots: ${_drawnPattern.join(' → ')}',
+                  style: const TextStyle(color: Colors.white70, fontSize: 13),
+                ),
+                const SizedBox(height: 14),
+                Container(
+                  padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: filled ? const Color(0xFF10B981) : Colors.white24,
+                    color: cardColor,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: Colors.white12),
                   ),
-                );
-              }),
-            ),
-            if (_errorMessage.isNotEmpty) ...[
-              const SizedBox(height: 14),
-              Text(
-                _errorMessage,
-                style: const TextStyle(color: Colors.redAccent, fontSize: 13),
-              ),
-            ],
-            const Spacer(),
-            _buildKeypad(),
-            const SizedBox(height: 24),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildKeypad() {
-    final rows = [
-      ['1', '2', '3'],
-      ['4', '5', '6'],
-      ['7', '8', '9'],
-      ['bio', '0', 'del'],
-    ];
-
-    return Column(
-      children: rows.map((row) {
-        return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: row.map((key) {
-              if (key == 'bio') {
-                return IconButton(
-                  onPressed: _tryBiometric,
-                  icon: const Icon(Icons.fingerprint_rounded,
-                      color: Color(0xFF10B981), size: 32),
-                  iconSize: 64,
-                );
-              }
-              if (key == 'del') {
-                return IconButton(
-                  onPressed: _onBackspace,
-                  icon: const Icon(Icons.backspace_outlined,
-                      color: Colors.white70, size: 26),
-                  iconSize: 64,
-                );
-              }
-              return InkWell(
-                onTap: () => _onDigitTap(key),
-                borderRadius: BorderRadius.circular(36),
-                child: Container(
-                  width: 72,
-                  height: 72,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF151B19),
-                    shape: BoxShape.circle,
-                    border: Border.all(color: Colors.white10),
-                  ),
-                  child: Text(
-                    key,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 24,
-                      fontWeight: FontWeight.w600,
+                  child: SizedBox(
+                    width: 210,
+                    height: 210,
+                    child: GridView.builder(
+                      physics: const NeverScrollableScrollPhysics(),
+                      itemCount: 9,
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 3,
+                        crossAxisSpacing: 16,
+                        mainAxisSpacing: 16,
+                      ),
+                      itemBuilder: (_, idx) {
+                        final node = idx + 1;
+                        final active = _drawnPattern.contains(node);
+                        return InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: () => _onPatternNodeTap(node),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: active
+                                  ? accent.withValues(alpha: 0.25)
+                                  : Colors.white10,
+                              border: Border.all(
+                                color: active ? accent : Colors.white30,
+                                width: active ? 2.5 : 1.5,
+                              ),
+                            ),
+                            child: Center(
+                              child: Icon(
+                                Icons.circle,
+                                size: active ? 16 : 10,
+                                color: active ? accent : Colors.white54,
+                              ),
+                            ),
+                          ),
+                        );
+                      },
                     ),
                   ),
                 ),
-              );
-            }).toList(),
+                TextButton(
+                  onPressed: () => setState(() {
+                    _drawnPattern.clear();
+                    _errorMessage = null;
+                  }),
+                  child: const Text('Reset Pattern',
+                      style: TextStyle(color: Colors.white60)),
+                ),
+              ],
+              if (_pinEnabled) ...[
+                const SizedBox(height: 24),
+                TextField(
+                  controller: _pinController,
+                  keyboardType: TextInputType.number,
+                  maxLength: 4,
+                  obscureText: true,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      color: Colors.white, letterSpacing: 10, fontSize: 24),
+                  decoration: const InputDecoration(
+                    hintText: '••••',
+                    hintStyle: TextStyle(color: Colors.white38),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: accent,
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                    ),
+                    onPressed: _verifyPin,
+                    child: const Text('Unlock with PIN',
+                        style: TextStyle(fontWeight: FontWeight.bold)),
+                  ),
+                ),
+              ],
+              if (!_pinEnabled && !_patternEnabled) ...[
+                const SizedBox(height: 24),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                      backgroundColor: accent, foregroundColor: Colors.black),
+                  onPressed: _unlockApp,
+                  child: const Text('Continue to Player'),
+                ),
+              ],
+            ],
           ),
-        );
-      }).toList(),
+        ),
+      ),
     );
   }
 }

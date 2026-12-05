@@ -1,6 +1,128 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../core/services/app_lock_service.dart';
+import '../main.dart';
+
+class AppThemePreset {
+  final String id;
+  final String name;
+  final Color primaryColor;
+  final Color backgroundColor;
+  final Color surfaceColor;
+
+  const AppThemePreset({
+    required this.id,
+    required this.name,
+    required this.primaryColor,
+    required this.backgroundColor,
+    required this.surfaceColor,
+  });
+}
+
+class AppThemeController {
+  static const String _themeKey = 'kawlani_selected_theme_id';
+  static const String _patternKey = 'kawlani_lock_pattern_seq';
+  static const String _patternEnabledKey = 'kawlani_pattern_lock_enabled';
+
+  static const List<AppThemePreset> presets = [
+    AppThemePreset(
+      id: 'emerald_dark',
+      name: 'Emerald Dark',
+      primaryColor: Color(0xFF10B981),
+      backgroundColor: Color(0xFF0E1211),
+      surfaceColor: Color(0xFF151B19),
+    ),
+    AppThemePreset(
+      id: 'royal_gold',
+      name: 'Royal Gold',
+      primaryColor: Color(0xFFEAB308),
+      backgroundColor: Color(0xFF12100B),
+      surfaceColor: Color(0xFF1C1810),
+    ),
+    AppThemePreset(
+      id: 'sapphire_night',
+      name: 'Midnight Sapphire',
+      primaryColor: Color(0xFF38BDF8),
+      backgroundColor: Color(0xFF0B111A),
+      surfaceColor: Color(0xFF121B29),
+    ),
+    AppThemePreset(
+      id: 'crimson_velvet',
+      name: 'Crimson Velvet',
+      primaryColor: Color(0xFFF43F5E),
+      backgroundColor: Color(0xFF140C0F),
+      surfaceColor: Color(0xFF201217),
+    ),
+  ];
+
+  static final ValueNotifier<AppThemePreset> activeTheme =
+      ValueNotifier<AppThemePreset>(presets.first);
+
+  static Future<void> loadSavedTheme() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedId = prefs.getString(_themeKey);
+      if (savedId != null) {
+        final match = presets.where((p) => p.id == savedId);
+        if (match.isNotEmpty) {
+          activeTheme.value = match.first;
+        }
+      }
+    } catch (e, st) {
+      globalCrashNotifier.value = 'LOAD THEME ERROR:\n$e\n\n$st';
+    }
+  }
+
+  static Future<void> setTheme(AppThemePreset preset) async {
+    try {
+      activeTheme.value = preset;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_themeKey, preset.id);
+    } catch (e, st) {
+      globalCrashNotifier.value = 'SAVE THEME ERROR:\n$e\n\n$st';
+    }
+  }
+
+  static Future<bool> isPatternEnabled() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(_patternEnabledKey) ?? false;
+    } catch (e, st) {
+      globalCrashNotifier.value = 'READ PATTERN STATE ERROR:\n$e\n\n$st';
+      return false;
+    }
+  }
+
+  static Future<String?> getSavedPattern() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getString(_patternKey);
+    } catch (e, st) {
+      globalCrashNotifier.value = 'READ PATTERN ERROR:\n$e\n\n$st';
+      return null;
+    }
+  }
+
+  static Future<void> savePattern(String sequence) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_patternKey, sequence);
+      await prefs.setBool(_patternEnabledKey, true);
+    } catch (e, st) {
+      globalCrashNotifier.value = 'SAVE PATTERN ERROR:\n$e\n\n$st';
+    }
+  }
+
+  static Future<void> disablePattern() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_patternEnabledKey, false);
+    } catch (e, st) {
+      globalCrashNotifier.value = 'DISABLE PATTERN ERROR:\n$e\n\n$st';
+    }
+  }
+}
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -11,21 +133,39 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   bool _isAppLocked = false;
+  bool _isPatternLocked = false;
 
   @override
   void initState() {
     super.initState();
-    _loadLockState();
+    _loadLockStates();
   }
 
-  Future<void> _loadLockState() async {
-    final enabled = await AppLockService.isLockEnabled();
-    if (mounted) setState(() => _isAppLocked = enabled);
+  Future<void> _loadLockStates() async {
+    try {
+      final enabled = await AppLockService.isLockEnabled();
+      final patternEnabled = await AppThemeController.isPatternEnabled();
+      if (mounted) {
+        setState(() {
+          _isAppLocked = enabled;
+          _isPatternLocked = patternEnabled;
+        });
+      }
+    } catch (e, st) {
+      globalCrashNotifier.value = 'LOAD LOCK STATES ERROR:\n$e\n\n$st';
+    }
   }
 
   Future<void> _openPortfolio() async {
-    final uri = Uri.parse('https://alkawlani.com');
-    await launchUrl(uri, mode: LaunchMode.externalApplication);
+    try {
+      final uri = Uri.parse('https://alkawlani.com');
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok) {
+        globalCrashNotifier.value = 'URL LAUNCH ERROR: Could not open ${uri.toString()}';
+      }
+    } catch (e, st) {
+      globalCrashNotifier.value = 'OPEN URL EXCEPTION:\n$e\n\n$st';
+    }
   }
 
   void _showSetPinDialog() {
@@ -33,7 +173,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF151B19),
+        backgroundColor: AppThemeController.activeTheme.value.surfaceColor,
         title: const Text('Set 4-Digit App PIN',
             style: TextStyle(color: Colors.white)),
         content: TextField(
@@ -56,12 +196,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF10B981)),
+                backgroundColor: AppThemeController.activeTheme.value.primaryColor),
             onPressed: () async {
               if (controller.text.length == 4) {
                 await AppLockService.setPin(controller.text);
-                if (mounted) setState(() => _isAppLocked = true);
-                if (ctx.mounted) Navigator.pop(ctx);
+                if (!ctx.mounted) return;
+                setState(() => _isAppLocked = true);
+                Navigator.pop(ctx);
               }
             },
             child:
@@ -72,15 +213,193 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  void _showPatternSetupDialog() {
+    final selectedNodes = <int>[];
+    String? errorMsg;
+
+    showDialog(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            final accent = AppThemeController.activeTheme.value.primaryColor;
+            return AlertDialog(
+              backgroundColor: AppThemeController.activeTheme.value.surfaceColor,
+              title: const Text(
+                'Set Pattern Lock (4+ Dots)',
+                style: TextStyle(color: Colors.white, fontSize: 16),
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    selectedNodes.isEmpty
+                        ? 'Tap at least 4 dots in order'
+                        : 'Pattern: ${selectedNodes.join(' → ')}',
+                    style: const TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                  if (errorMsg != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      errorMsg!,
+                      style: const TextStyle(
+                          color: Colors.redAccent, fontSize: 12),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: 210,
+                    height: 210,
+                    child: GridView.builder(
+                      physics: const NeverScrollableScrollPhysics(),
+                      itemCount: 9,
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 3,
+                        crossAxisSpacing: 16,
+                        mainAxisSpacing: 16,
+                      ),
+                      itemBuilder: (_, idx) {
+                        final nodeNumber = idx + 1;
+                        final isPicked = selectedNodes.contains(nodeNumber);
+                        return InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: () {
+                            setDialogState(() {
+                              errorMsg = null;
+                              if (!isPicked) {
+                                selectedNodes.add(nodeNumber);
+                              }
+                            });
+                          },
+                          child: Container(
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: isPicked
+                                  ? accent.withValues(alpha: 0.25)
+                                  : Colors.white10,
+                              border: Border.all(
+                                color: isPicked ? accent : Colors.white30,
+                                width: isPicked ? 2.5 : 1.5,
+                              ),
+                            ),
+                            child: Center(
+                              child: Text(
+                                '$nodeNumber',
+                                style: TextStyle(
+                                  color: isPicked ? accent : Colors.white70,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () =>
+                      setDialogState(() => selectedNodes.clear()),
+                  child: const Text('Clear',
+                      style: TextStyle(color: Colors.white60)),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Cancel',
+                      style: TextStyle(color: Colors.white60)),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: accent,
+                    foregroundColor: Colors.black,
+                  ),
+                  onPressed: () async {
+                    if (selectedNodes.length < 4) {
+                      setDialogState(
+                          () => errorMsg = 'Select at least 4 dots.');
+                      return;
+                    }
+                    await AppThemeController.savePattern(
+                        selectedNodes.join('-'));
+                    if (!ctx.mounted) return;
+                    setState(() => _isPatternLocked = true);
+                    Navigator.pop(ctx);
+                  },
+                  child: const Text('Save Pattern'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeController.activeTheme.value;
+    final accent = theme.primaryColor;
+    final cardColor = theme.surfaceColor;
+
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        const Text(
+        Text(
+          'THEME & COLORS',
+          style: TextStyle(
+            color: accent,
+            fontWeight: FontWeight.bold,
+            fontSize: 12,
+            letterSpacing: 1.1,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: cardColor,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: Colors.white10),
+          ),
+          child: Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: AppThemeController.presets.map((preset) {
+              final selected = preset.id == theme.id;
+              return ChoiceChip(
+                selected: selected,
+                selectedColor: preset.primaryColor.withValues(alpha: 0.25),
+                backgroundColor: Colors.black26,
+                side: BorderSide(
+                  color: selected ? preset.primaryColor : Colors.white24,
+                ),
+                avatar: CircleAvatar(
+                  backgroundColor: preset.primaryColor,
+                  radius: 8,
+                ),
+                label: Text(
+                  preset.name,
+                  style: TextStyle(
+                    color: selected ? Colors.white : Colors.white70,
+                    fontWeight: selected ? FontWeight.bold : FontWeight.normal,
+                  ),
+                ),
+                onSelected: (_) async {
+                  await AppThemeController.setTheme(preset);
+                  if (mounted) setState(() {});
+                },
+              );
+            }).toList(),
+          ),
+        ),
+        const SizedBox(height: 24),
+        Text(
           'SECURITY & PRIVACY',
           style: TextStyle(
-            color: Color(0xFF10B981),
+            color: accent,
             fontWeight: FontWeight.bold,
             fontSize: 12,
             letterSpacing: 1.1,
@@ -89,21 +408,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const SizedBox(height: 10),
         Container(
           decoration: BoxDecoration(
-            color: const Color(0xFF151B19),
+            color: cardColor,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: Colors.white10),
           ),
           child: Column(
             children: [
               SwitchListTile(
-                activeThumbColor: const Color(0xFF10B981),
-                secondary: const Icon(Icons.lock_outline_rounded,
-                    color: Color(0xFF10B981)),
-                title: const Text('App Lock',
+                activeThumbColor: accent,
+                secondary: Icon(Icons.lock_outline_rounded, color: accent),
+                title: const Text('App PIN Lock',
                     style: TextStyle(
                         color: Colors.white, fontWeight: FontWeight.w600)),
                 subtitle: const Text(
-                  'Protect KAWLANI Player with PIN or Fingerprint',
+                  'Protect KAWLANI Player with 4-digit PIN or Biometrics',
                   style: TextStyle(color: Colors.white60, fontSize: 12),
                 ),
                 value: _isAppLocked,
@@ -112,15 +430,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     _showSetPinDialog();
                   } else {
                     await AppLockService.disableLock();
-                    setState(() => _isAppLocked = false);
+                    if (mounted) setState(() => _isAppLocked = false);
                   }
                 },
               ),
               if (_isAppLocked) ...[
                 const Divider(height: 1, color: Colors.white10),
                 ListTile(
-                  leading: const Icon(Icons.password_rounded,
-                      color: Color(0xFF10B981)),
+                  leading: Icon(Icons.password_rounded, color: accent),
                   title: const Text('Change PIN',
                       style: TextStyle(color: Colors.white)),
                   trailing: const Icon(Icons.chevron_right_rounded,
@@ -128,14 +445,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onTap: _showSetPinDialog,
                 ),
               ],
+              const Divider(height: 1, color: Colors.white10),
+              SwitchListTile(
+                activeThumbColor: accent,
+                secondary: Icon(Icons.pattern_rounded, color: accent),
+                title: const Text('Pattern Lock',
+                    style: TextStyle(
+                        color: Colors.white, fontWeight: FontWeight.w600)),
+                subtitle: const Text(
+                  'Unlock app using a custom dot pattern',
+                  style: TextStyle(color: Colors.white60, fontSize: 12),
+                ),
+                value: _isPatternLocked,
+                onChanged: (val) async {
+                  if (val) {
+                    _showPatternSetupDialog();
+                  } else {
+                    await AppThemeController.disablePattern();
+                    if (mounted) setState(() => _isPatternLocked = false);
+                  }
+                },
+              ),
+              if (_isPatternLocked) ...[
+                const Divider(height: 1, color: Colors.white10),
+                ListTile(
+                  leading: Icon(Icons.gesture_rounded, color: accent),
+                  title: const Text('Change Pattern',
+                      style: TextStyle(color: Colors.white)),
+                  trailing: const Icon(Icons.chevron_right_rounded,
+                      color: Colors.white38),
+                  onTap: _showPatternSetupDialog,
+                ),
+              ],
             ],
           ),
         ),
         const SizedBox(height: 24),
-        const Text(
+        Text(
           'PLAYBACK ENGINE',
           style: TextStyle(
-            color: Color(0xFF10B981),
+            color: accent,
             fontWeight: FontWeight.bold,
             fontSize: 12,
             letterSpacing: 1.1,
@@ -144,27 +493,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const SizedBox(height: 10),
         Container(
           decoration: BoxDecoration(
-            color: const Color(0xFF151B19),
+            color: cardColor,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: Colors.white10),
           ),
-          child: const ListTile(
-            leading:
-                Icon(Icons.memory_rounded, color: Color(0xFF10B981)),
-            title: Text('Hardware Acceleration (HW+)',
+          child: ListTile(
+            leading: Icon(Icons.memory_rounded, color: accent),
+            title: const Text('Hardware Acceleration (HW+) & +30% Boost',
                 style: TextStyle(
                     color: Colors.white, fontWeight: FontWeight.w600)),
-            subtitle: Text(
-              'libmpv GPU decoding enabled for ultra-fast 4K/MKV playback',
+            subtitle: const Text(
+              'libmpv GPU decoding + up to +30% extra audio boost supported',
               style: TextStyle(color: Colors.white60, fontSize: 12),
             ),
           ),
         ),
         const SizedBox(height: 24),
-        const Text(
+        Text(
           'ABOUT DEVELOPER',
           style: TextStyle(
-            color: Color(0xFF10B981),
+            color: accent,
             fontWeight: FontWeight.bold,
             fontSize: 12,
             letterSpacing: 1.1,
@@ -174,10 +522,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         Container(
           padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
-            color: const Color(0xFF151B19),
+            color: cardColor,
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-                color: const Color(0xFF10B981).withValues(alpha: 0.35)),
+            border: Border.all(color: accent.withValues(alpha: 0.35)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -188,11 +535,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     width: 52,
                     height: 52,
                     decoration: BoxDecoration(
-                      color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                      color: accent.withValues(alpha: 0.15),
                       borderRadius: BorderRadius.circular(14),
                     ),
-                    child: const Icon(Icons.code_rounded,
-                        color: Color(0xFF10B981), size: 28),
+                    child: Icon(Icons.code_rounded, color: accent, size: 28),
                   ),
                   const SizedBox(width: 14),
                   const Expanded(
@@ -220,7 +566,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 14),
               const Text(
-                'KAWLANI Player is crafted for ultra-fast local video and audio playback with hardware acceleration, gesture controls, picture-in-picture mode, and built-in privacy lock.',
+                'KAWLANI Player is crafted for ultra-fast local video and audio playback with hardware acceleration, gesture controls, background audio mode, pattern & PIN lock, and customizable themes.',
                 style: TextStyle(
                     color: Colors.white60, fontSize: 13, height: 1.5),
               ),
@@ -229,7 +575,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 width: double.infinity,
                 child: ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF10B981),
+                    backgroundColor: accent,
                     foregroundColor: Colors.black,
                     padding: const EdgeInsets.symmetric(vertical: 13),
                     shape: RoundedRectangleBorder(

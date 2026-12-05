@@ -1,4 +1,5 @@
 ﻿import 'dart:ui';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
@@ -24,10 +25,12 @@ void main() async {
     return true;
   };
 
-  try {
-    MediaKit.ensureInitialized();
-  } catch (e, st) {
-    globalCrashNotifier.value = 'MEDIA_KIT INIT ERROR:\n$e\n\n$st';
+  if (!kIsWeb) {
+    try {
+      MediaKit.ensureInitialized();
+    } catch (e, st) {
+      globalCrashNotifier.value = 'MEDIA_KIT INIT ERROR:\n$e\n\n$st';
+    }
   }
 
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
@@ -37,7 +40,12 @@ void main() async {
     systemNavigationBarIconBrightness: Brightness.light,
   ));
 
-  final isLocked = await AppLockService.isLockEnabled();
+  bool isLocked = false;
+  try {
+    isLocked = await AppLockService.isLockEnabled();
+  } catch (e, st) {
+    globalCrashNotifier.value = 'LOCK SERVICE ERROR:\n$e\n\n$st';
+  }
 
   runApp(
     MultiProvider(

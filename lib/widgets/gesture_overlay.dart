@@ -1,12 +1,13 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
-import 'package:screen_brightness/screen_brightness.dart';
-import 'package:volume_controller/volume_controller.dart';
+import '../main.dart';
 
 class KawlaniGestureOverlay extends StatefulWidget {
   final Player player;
   final bool isScreenLocked;
   final VoidCallback onToggleControls;
+  final ValueChanged<bool>? onHoldSpeedChanged;
   final Widget child;
 
   const KawlaniGestureOverlay({
@@ -14,6 +15,7 @@ class KawlaniGestureOverlay extends StatefulWidget {
     required this.player,
     required this.isScreenLocked,
     required this.onToggleControls,
+    this.onHoldSpeedChanged,
     required this.child,
   });
 
@@ -22,177 +24,182 @@ class KawlaniGestureOverlay extends StatefulWidget {
 }
 
 class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
-  double _brightness = 0.5;
-  double _volume = 0.5;
-  String? _hudLabel;
-  double _hudValue = 0.0;
-  IconData _hudIcon = Icons.brightness_6;
-  String? _seekIndicator;
+  bool _isHolding2x = false;
+  String? _seekBadgeText;
+  Timer? _badgeTimer;
+
+  double _dragDeltaAccumulated = 0.0;
+  Duration? _dragPreviewTarget;
+
+  void _showBadge(String text, {bool autoHide = true}) {
+    _badgeTimer?.cancel();
+    if (!mounted) return;
+    setState(() => _seekBadgeText = text);
+    if (autoHide) {
+      _badgeTimer = Timer(const Duration(milliseconds: 700), () {
+        if (mounted && !_isHolding2x && _dragPreviewTarget == null) {
+          setState(() => _seekBadgeText = null);
+        }
+      });
+    }
+  }
+
+  void _handleDoubleTapDown(TapDownDetails details) {
+    if (widget.isScreenLocked) return;
+    try {
+      final width = MediaQuery.of(context).size.width;
+      final isRightSide = details.globalPosition.dx >= width * 0.5;
+      final delta = const Duration(seconds: 10);
+      final currentPos = widget.player.state.position;
+      final duration = widget.player.state.duration;
+
+      final target = isRightSide ? currentPos + delta : currentPos - delta;
+      final clamped = Duration(
+        milliseconds: target.inMilliseconds
+            .clamp(0, duration.inMilliseconds > 0 ? duration.inMilliseconds : 1 << 30),
+      );
+
+      widget.player.seek(clamped);
+      _showBadge(isRightSide ? '+10s Forward' : '-10s Rewind');
+    } catch (e, st) {
+      globalCrashNotifier.value = 'DOUBLE TAP SEEK ERROR:\n$e\n\n$st';
+    }
+  }
+
+  void _handleLongPressStart(LongPressStartDetails details) {
+    if (widget.isScreenLocked) return;
+    try {
+      setState(() => _isHolding2x = true);
+      widget.onHoldSpeedChanged?.call(true);
+      _showBadge('2.0x Fast Speed', autoHide: false);
+    } catch (e, st) {
+      globalCrashNotifier.value = 'LONG PRESS 2X ERROR:\n$e\n\n$st';
+    }
+  }
+
+  void _handleLongPressEnd(LongPressEndDetails details) {
+    if (!_isHolding2x) return;
+    try {
+      widget.onHoldSpeedChanged?.call(false);
+      setState(() {
+        _isHolding2x = false;
+        _seekBadgeText = null;
+      });
+    } catch (e, st) {
+      globalCrashNotifier.value = 'LONG PRESS END ERROR:\n$e\n\n$st';
+    }
+  }
+
+  void _handleHorizontalDragStart(DragStartDetails details) {
+    if (widget.isScreenLocked) return;
+    _dragDeltaAccumulated = 0.0;
+    _dragPreviewTarget = widget.player.state.position;
+  }
+
+  void _handleHorizontalDragUpdate(DragUpdateDetails details) {
+    if (widget.isScreenLocked) return;
+    try {
+      final width = MediaQuery.of(context).size.width;
+      if (width <= 0) return;
+
+      _dragDeltaAccumulated += details.primaryDelta ?? 0.0;
+      // كل تمرير بعرض الشاشة يمثل 60 ثانية
+      final deltaSeconds = ((_dragDeltaAccumulated / width) * 60.0).round();
+      final baseMs = widget.player.state.position.inMilliseconds;
+      final durMs = widget.player.state.duration.inMilliseconds;
+      final maxMs = durMs > 0 ? durMs : (baseMs + (deltaSeconds.abs() * 1000) + 10000);
+      final targetMs = (baseMs + (deltaSeconds * 1000)).clamp(0, maxMs);
+
+      final targetDuration = Duration(milliseconds: targetMs);
+      _dragPreviewTarget = targetDuration;
+
+      final sign = deltaSeconds >= 0 ? '+' : '';
+      final mm = (targetDuration.inMinutes).toString().padLeft(2, '0');
+      final ss = (targetDuration.inSeconds.remainder(60)).toString().padLeft(2, '0');
+      _showBadge('$sign${deltaSeconds}s  ($mm:$ss)', autoHide: false);
+    } catch (e, st) {
+      globalCrashNotifier.value = 'HORIZONTAL SWIPE ERROR:\n$e\n\n$st';
+    }
+  }
+
+  void _handleHorizontalDragEnd(DragEndDetails details) {
+    if (widget.isScreenLocked) return;
+    try {
+      final target = _dragPreviewTarget;
+      _dragDeltaAccumulated = 0.0;
+      _dragPreviewTarget = null;
+      if (target != null) {
+        widget.player.seek(target);
+      }
+      _badgeTimer?.cancel();
+      if (mounted) {
+        setState(() => _seekBadgeText = null);
+      }
+    } catch (e, st) {
+      globalCrashNotifier.value = 'HORIZONTAL SWIPE END ERROR:\n$e\n\n$st';
+    }
+  }
 
   @override
-  void initState() {
-    super.initState();
-    _initControls();
-  }
-
-  Future<void> _initControls() async {
-    try {
-      _brightness = await ScreenBrightness.instance.application;
-      VolumeController.instance.showSystemUI = false;
-      _volume = await VolumeController.instance.getVolume();
-    } catch (_) {}
-  }
-
-  void _seekBy(int seconds) {
-    if (widget.isScreenLocked) return;
-    final current = widget.player.state.position;
-    final duration = widget.player.state.duration;
-    var target = current + Duration(seconds: seconds);
-    if (target < Duration.zero) target = Duration.zero;
-    if (target > duration) target = duration;
-    widget.player.seek(target);
-
-    setState(
-        () => _seekIndicator = seconds > 0 ? '+${seconds}s' : '${seconds}s');
-    Future.delayed(const Duration(milliseconds: 650), () {
-      if (mounted) setState(() => _seekIndicator = null);
-    });
+  void dispose() {
+    _badgeTimer?.cancel();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final width = MediaQuery.of(context).size.width;
-
     return GestureDetector(
-      behavior: HitTestBehavior.opaque,
+      behavior: HitTestBehavior.translucent,
       onTap: widget.onToggleControls,
-      onDoubleTapDown: (details) {
-        if (widget.isScreenLocked) return;
-        if (details.localPosition.dx < width / 2) {
-          _seekBy(-10);
-        } else {
-          _seekBy(10);
-        }
-      },
-      onVerticalDragUpdate: (details) async {
-        if (widget.isScreenLocked) return;
-        final delta = -(details.primaryDelta ?? 0) / 250;
-        final isRightSide = details.localPosition.dx > width / 2;
-
-        if (isRightSide) {
-          _brightness = (_brightness + delta).clamp(0.0, 1.0);
-          try {
-            await ScreenBrightness.instance
-                .setApplicationScreenBrightness(_brightness);
-          } catch (_) {}
-          setState(() {
-            _hudIcon = Icons.wb_sunny_rounded;
-            _hudValue = _brightness;
-            _hudLabel = 'Brightness • ${(_brightness * 100).round()}%';
-          });
-        } else {
-          _volume = (_volume + delta).clamp(0.0, 1.0);
-          try {
-            await VolumeController.instance.setVolume(_volume);
-          } catch (_) {}
-          setState(() {
-            _hudIcon =
-                _volume == 0 ? Icons.volume_off : Icons.volume_up_rounded;
-            _hudValue = _volume;
-            _hudLabel = 'Volume • ${(_volume * 100).round()}%';
-          });
-        }
-      },
-      onVerticalDragEnd: (_) {
-        Future.delayed(const Duration(milliseconds: 500), () {
-          if (mounted) setState(() => _hudLabel = null);
-        });
-      },
+      onDoubleTapDown: _handleDoubleTapDown,
+      onDoubleTap: () {},
+      onLongPressStart: _handleLongPressStart,
+      onLongPressEnd: _handleLongPressEnd,
+      onHorizontalDragStart: _handleHorizontalDragStart,
+      onHorizontalDragUpdate: _handleHorizontalDragUpdate,
+      onHorizontalDragEnd: _handleHorizontalDragEnd,
       child: Stack(
-        alignment: Alignment.center,
         children: [
           widget.child,
-          if (_seekIndicator != null)
-            Positioned(
-              left: _seekIndicator!.startsWith('-') ? 48 : null,
-              right: _seekIndicator!.startsWith('+') ? 48 : null,
+          if (_seekBadgeText != null)
+            Center(
               child: Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
                 decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.7),
-                  borderRadius: BorderRadius.circular(30),
+                  color: Colors.black.withValues(alpha: 0.78),
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(
+                    color: _isHolding2x
+                        ? const Color(0xFFEAB308)
+                        : const Color(0xFF10B981),
+                  ),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      _seekIndicator!.startsWith('-')
-                          ? Icons.fast_rewind_rounded
-                          : Icons.fast_forward_rounded,
-                      color: const Color(0xFF10B981),
+                      _isHolding2x
+                          ? Icons.fast_forward_rounded
+                          : Icons.swap_horiz_rounded,
+                      color: _isHolding2x
+                          ? const Color(0xFFEAB308)
+                          : const Color(0xFF10B981),
+                      size: 20,
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 8),
                     Text(
-                      _seekIndicator!,
+                      _seekBadgeText!,
                       style: const TextStyle(
                         color: Colors.white,
                         fontWeight: FontWeight.bold,
-                        fontSize: 16,
+                        fontSize: 14,
                       ),
                     ),
                   ],
                 ),
               ),
             ),
-          if (_hudLabel != null) ...[
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-              decoration: BoxDecoration(
-                color: const Color(0xFF141A18).withValues(alpha: 0.88),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Text(
-                _hudLabel!,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-            Positioned(
-              right: 24,
-              child: Container(
-                width: 34,
-                height: 150,
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.65),
-                  borderRadius: BorderRadius.circular(18),
-                ),
-                child: Column(
-                  children: [
-                    Expanded(
-                      child: RotatedBox(
-                        quarterTurns: -1,
-                        child: LinearProgressIndicator(
-                          value: _hudValue,
-                          backgroundColor: Colors.white24,
-                          valueColor:
-                              const AlwaysStoppedAnimation(Color(0xFF10B981)),
-                          minHeight: 6,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Icon(_hudIcon, color: Colors.white, size: 18),
-                  ],
-                ),
-              ),
-            ),
-          ],
         ],
       ),
     );

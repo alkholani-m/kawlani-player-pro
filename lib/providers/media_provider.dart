@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../core/services/web_media_simulator.dart';
 
 class RecentVideoItem {
   final String id;
@@ -41,6 +42,9 @@ class RecentVideoItem {
 }
 
 class MediaProvider extends ChangeNotifier {
+  static const String _seenVideoIdsKey = 'kawlani_seen_video_ids';
+  static const String _recentVideosKey = 'kawlani_recent_videos';
+
   bool isLoading = true;
   bool permissionDenied = false;
   String? errorDetails;
@@ -48,9 +52,16 @@ class MediaProvider extends ChangeNotifier {
 
   List<AssetPathEntity> videoFolders = [];
   Map<String, int> folderCounts = {};
+  Map<String, bool> folderHasNewVideos = {};
   List<AssetEntity> allVideos = [];
   List<AssetEntity> allAudios = [];
   List<RecentVideoItem> recentlyWatched = [];
+  Set<String> seenVideoIds = <String>{};
+
+  // بيانات المحاكاة عند التشغيل في المتصفح (kIsWeb)
+  Map<String, List<DemoMediaItem>> simFolders = {};
+  List<DemoMediaItem> simVideos = [];
+  List<DemoMediaItem> simAudios = [];
 
   String searchQuery = '';
   bool isGridView = false;
@@ -68,17 +79,79 @@ class MediaProvider extends ChangeNotifier {
   }
 
   Future<void> init() async {
+    await _loadSeenVideos();
     await _loadRecentHistory();
     await loadMedia();
+  }
+
+  Future<void> _loadSeenVideos() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final list = prefs.getStringList(_seenVideoIdsKey) ?? const <String>[];
+      seenVideoIds = list.toSet();
+    } catch (e) {
+      errorDetails = 'LOAD SEEN VIDEOS ERROR:\n$e';
+    }
+  }
+
+  Future<void> markVideoAsSeen(String videoId, {String? folderId}) async {
+    if (videoId.isEmpty) return;
+    final added = seenVideoIds.add(videoId);
+    if (folderId != null && folderId.isNotEmpty) {
+      folderHasNewVideos[folderId] = false;
+    }
+    if (added || folderId != null) {
+      notifyListeners();
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setStringList(_seenVideoIdsKey, seenVideoIds.toList());
+      } catch (e) {
+        errorDetails = 'SAVE SEEN VIDEOS ERROR:\n$e';
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> markFolderVideosAsSeen(
+    String folderId,
+    List<String> videoIds,
+  ) async {
+    seenVideoIds.addAll(videoIds.where((id) => id.isNotEmpty));
+    folderHasNewVideos[folderId] = false;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_seenVideoIdsKey, seenVideoIds.toList());
+    } catch (e) {
+      errorDetails = 'SAVE FOLDER SEEN ERROR:\n$e';
+      notifyListeners();
+    }
+  }
+
+  bool isSimFolderNew(String folderName) {
+    final items = simFolders[folderName] ?? const <DemoMediaItem>[];
+    return items.any((item) => !seenVideoIds.contains(item.id));
   }
 
   Future<void> loadMedia() async {
     isLoading = true;
     errorDetails = null;
-    diagnosticLog = 'Step 1: Requesting Android storage/media permissions...';
+    diagnosticLog = kIsWeb
+        ? 'Web Simulator Mode: Loading local & sample media...'
+        : 'Step 1: Requesting Android storage/media permissions...';
     notifyListeners();
 
     try {
+      if (kIsWeb) {
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        simFolders = WebMediaSimulator.foldersMap;
+        simVideos = List<DemoMediaItem>.from(WebMediaSimulator.allVideos);
+        simAudios = List<DemoMediaItem>.from(WebMediaSimulator.allAudios);
+        diagnosticLog =
+            'Web Simulator Ready: ${simFolders.length} folders, ${simVideos.length} videos, ${simAudios.length} audios.';
+        return;
+      }
+
       final statuses = await [
         Permission.videos,
         Permission.audio,
@@ -119,7 +192,12 @@ class MediaProvider extends ChangeNotifier {
 
       final List<AssetPathEntity> cleanFolders = [];
       final Map<String, int> counts = {};
+      final Map<String, bool> newFlags = {};
       List<AssetEntity> collectedVideos = [];
+
+      // إذا كان هذا أول مسح على الجهاز، نعتبر الفيديوهات الحالية معروفة مسبقاً
+      // حتى تظهر شارة "NEW" فقط على الفيديوهات الجديدة التي تضاف لاحقاً
+      final bool isFirstScanEver = seenVideoIds.isEmpty;
 
       for (final path in paths) {
         try {
@@ -130,32 +208,48 @@ class MediaProvider extends ChangeNotifier {
             } else {
               cleanFolders.add(path);
               counts[path.id] = count;
+              final sampleAssets =
+                  await path.getAssetListPaged(page: 0, size: 30);
+              if (isFirstScanEver) {
+                for (final a in sampleAssets) {
+                  seenVideoIds.add(a.id);
+                }
+                newFlags[path.id] = false;
+              } else {
+                newFlags[path.id] =
+                    sampleAssets.any((a) => !seenVideoIds.contains(a.id));
+              }
             }
           }
         } catch (folderErr) {
-          debugPrint('Folder "${path.name}" skipped due to query error: $folderErr');
+          errorDetails = 'FOLDER QUERY ERROR (${path.name}):\n$folderErr';
         }
+      }
+
+      if (isFirstScanEver) {
+        for (final v in collectedVideos) {
+          seenVideoIds.add(v.id);
+        }
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setStringList(_seenVideoIdsKey, seenVideoIds.toList());
       }
 
       allVideos = collectedVideos;
       videoFolders = cleanFolders;
       folderCounts = counts;
+      folderHasNewVideos = newFlags;
 
       diagnosticLog = 'Step 4: Scanning audio tracks...';
       notifyListeners();
 
-      try {
-        final audioPaths = await PhotoManager.getAssetPathList(
-          type: RequestType.audio,
-          hasAll: true,
-          filterOption: filterOption,
-        );
-        if (audioPaths.isNotEmpty) {
-          allAudios =
-              await audioPaths.first.getAssetListPaged(page: 0, size: 500);
-        }
-      } catch (audioErr) {
-        debugPrint('Audio scan error: $audioErr');
+      final audioPaths = await PhotoManager.getAssetPathList(
+        type: RequestType.audio,
+        hasAll: true,
+        filterOption: filterOption,
+      );
+      if (audioPaths.isNotEmpty) {
+        allAudios =
+            await audioPaths.first.getAssetListPaged(page: 0, size: 500);
       }
 
       diagnosticLog =
@@ -167,6 +261,53 @@ class MediaProvider extends ChangeNotifier {
       isLoading = false;
       notifyListeners();
     }
+  }
+
+  Future<DemoMediaItem?> pickLocalMedia({bool audioOnly = false}) async {
+    if (!kIsWeb) return null;
+    try {
+      errorDetails = null;
+      final picked =
+          await WebMediaSimulator.pickLocalMediaFile(audioOnly: audioOnly);
+      if (picked == null) return null;
+
+      simFolders = WebMediaSimulator.foldersMap;
+      simVideos = List<DemoMediaItem>.from(WebMediaSimulator.allVideos);
+      simAudios = List<DemoMediaItem>.from(WebMediaSimulator.allAudios);
+      diagnosticLog =
+          'Loaded local file "${picked.title}" (${simVideos.length} videos, ${simAudios.length} audios).';
+      notifyListeners();
+      return picked;
+    } catch (e, st) {
+      errorDetails = 'LOCAL FILE PICK ERROR:\n$e\n\n$st';
+      notifyListeners();
+      return null;
+    }
+  }
+
+  List<String> get filteredSimFolderNames {
+    var keys = simFolders.keys.where((name) {
+      if (searchQuery.isEmpty) return true;
+      return name.toLowerCase().contains(searchQuery.toLowerCase());
+    }).toList();
+    keys.sort((a, b) => sortAscending
+        ? a.toLowerCase().compareTo(b.toLowerCase())
+        : b.toLowerCase().compareTo(a.toLowerCase()));
+    return keys;
+  }
+
+  List<DemoMediaItem> get filteredSimVideos {
+    return simVideos.where((v) {
+      if (searchQuery.isEmpty) return true;
+      return v.title.toLowerCase().contains(searchQuery.toLowerCase());
+    }).toList();
+  }
+
+  List<DemoMediaItem> get filteredSimAudios {
+    return simAudios.where((a) {
+      if (searchQuery.isEmpty) return true;
+      return a.title.toLowerCase().contains(searchQuery.toLowerCase());
+    }).toList();
   }
 
   List<AssetPathEntity> get filteredFolders {
@@ -218,20 +359,28 @@ class MediaProvider extends ChangeNotifier {
     }
     notifyListeners();
 
-    final prefs = await SharedPreferences.getInstance();
-    final encoded = jsonEncode(recentlyWatched.map((e) => e.toJson()).toList());
-    await prefs.setString('kawlani_recent_videos', encoded);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final encoded =
+          jsonEncode(recentlyWatched.map((e) => e.toJson()).toList());
+      await prefs.setString(_recentVideosKey, encoded);
+    } catch (e) {
+      errorDetails = 'SAVE PROGRESS ERROR:\n$e';
+      notifyListeners();
+    }
   }
 
   Future<void> _loadRecentHistory() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString('kawlani_recent_videos');
-    if (raw != null) {
-      try {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_recentVideosKey);
+      if (raw != null) {
         final List decoded = jsonDecode(raw);
         recentlyWatched =
             decoded.map((e) => RecentVideoItem.fromJson(e)).toList();
-      } catch (_) {}
+      }
+    } catch (e) {
+      errorDetails = 'LOAD HISTORY ERROR:\n$e';
     }
   }
 
