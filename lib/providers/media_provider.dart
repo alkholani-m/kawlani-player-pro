@@ -1,5 +1,6 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -42,6 +43,8 @@ class RecentVideoItem {
 class MediaProvider extends ChangeNotifier {
   bool isLoading = true;
   bool permissionDenied = false;
+  String? errorDetails;
+  String diagnosticLog = 'Initializing...';
 
   List<AssetPathEntity> videoFolders = [];
   Map<String, int> folderCounts = {};
@@ -60,51 +63,84 @@ class MediaProvider extends ChangeNotifier {
 
   Future<void> loadMedia() async {
     isLoading = true;
+    errorDetails = null;
+    diagnosticLog = 'Step 1: Requesting Android storage/media permissions...';
     notifyListeners();
 
-    final PermissionState ps = await PhotoManager.requestPermissionExtend();
-    if (!ps.isAuth && !ps.hasAccess) {
-      permissionDenied = true;
-      isLoading = false;
+    try {
+      final statuses = await [
+        Permission.videos,
+        Permission.audio,
+        Permission.storage,
+      ].request();
+
+      diagnosticLog =
+          'Step 2: Permission results -> videos=${statuses[Permission.videos]}, audio=${statuses[Permission.audio]}, storage=${statuses[Permission.storage]}';
       notifyListeners();
-      return;
-    }
 
-    permissionDenied = false;
+      final PermissionState ps = await PhotoManager.requestPermissionExtend(
+        requestOption: const PermissionRequestOption(
+          androidPermission: AndroidPermission(
+            type: RequestType.common,
+            mediaLocation: false,
+          ),
+        ),
+      );
 
-    final paths = await PhotoManager.getAssetPathList(
-      type: RequestType.video,
-      hasAll: true,
-    );
+      if (!ps.isAuth && !ps.hasAccess) {
+        permissionDenied = true;
+        errorDetails =
+            'STORAGE PERMISSION DENIED\n\nPhotoManager state: $ps\nPermissionHandler: $statuses\n\nPlease grant Media/Storage access in Android App Settings.';
+        return;
+      }
 
-    final List<AssetPathEntity> cleanFolders = [];
-    final Map<String, int> counts = {};
+      permissionDenied = false;
+      diagnosticLog = 'Step 3: Scanning video folders via MediaStore...';
+      notifyListeners();
 
-    for (final path in paths) {
-      final count = await path.assetCountAsync;
-      if (count > 0) {
-        if (path.isAll) {
-          allVideos = await path.getAssetListPaged(page: 0, size: 500);
-        } else {
-          cleanFolders.add(path);
-          counts[path.id] = count;
+      final paths = await PhotoManager.getAssetPathList(
+        type: RequestType.video,
+        hasAll: true,
+      );
+
+      final List<AssetPathEntity> cleanFolders = [];
+      final Map<String, int> counts = {};
+
+      for (final path in paths) {
+        final count = await path.assetCountAsync;
+        if (count > 0) {
+          if (path.isAll) {
+            allVideos = await path.getAssetListPaged(page: 0, size: 500);
+          } else {
+            cleanFolders.add(path);
+            counts[path.id] = count;
+          }
         }
       }
+
+      videoFolders = cleanFolders;
+      folderCounts = counts;
+
+      diagnosticLog = 'Step 4: Scanning audio tracks...';
+      notifyListeners();
+
+      final audioPaths = await PhotoManager.getAssetPathList(
+        type: RequestType.audio,
+        hasAll: true,
+      );
+      if (audioPaths.isNotEmpty) {
+        allAudios = await audioPaths.first.getAssetListPaged(page: 0, size: 500);
+      }
+
+      diagnosticLog =
+          'Completed: ${videoFolders.length} folders, ${allVideos.length} videos, ${allAudios.length} audios.';
+    } catch (e, stack) {
+      errorDetails =
+          'MEDIA SCAN EXCEPTION:\n$e\n\nLAST STEP:\n$diagnosticLog\n\nSTACK TRACE:\n$stack';
+    } finally {
+      isLoading = false;
+      notifyListeners();
     }
-
-    videoFolders = cleanFolders;
-    folderCounts = counts;
-
-    final audioPaths = await PhotoManager.getAssetPathList(
-      type: RequestType.audio,
-      hasAll: true,
-    );
-    if (audioPaths.isNotEmpty) {
-      allAudios = await audioPaths.first.getAssetListPaged(page: 0, size: 500);
-    }
-
-    isLoading = false;
-    notifyListeners();
   }
 
   List<AssetPathEntity> get filteredFolders {
@@ -173,11 +209,11 @@ class MediaProvider extends ChangeNotifier {
     }
   }
 
-  int getSavedPositionMs(String path) {
-    final match = recentlyWatched.where((e) => e.path == path);
-    if (match.isNotEmpty) {
-      return match.first.positionMs;
-    }
-    return 0;
-  }
+int getSavedPositionMs(String path) {
+final match = recentlyWatched.where((e) => e.path == path);
+if (match.isNotEmpty) {
+  return match.first.positionMs;
+}
+return 0;
+}
 }

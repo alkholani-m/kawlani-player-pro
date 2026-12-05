@@ -1,3 +1,4 @@
+﻿import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
@@ -7,9 +8,27 @@ import 'providers/media_provider.dart';
 import 'screens/home_screen.dart';
 import 'screens/lock_screen.dart';
 
+final ValueNotifier<String?> globalCrashNotifier = ValueNotifier<String?>(null);
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  MediaKit.ensureInitialized();
+
+  FlutterError.onError = (FlutterErrorDetails details) {
+    FlutterError.presentError(details);
+    globalCrashNotifier.value =
+        'UI ERROR:\n${details.exceptionAsString()}\n\n${details.stack}';
+  };
+
+  PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+    globalCrashNotifier.value = 'RUNTIME ERROR:\n$error\n\n$stack';
+    return true;
+  };
+
+  try {
+    MediaKit.ensureInitialized();
+  } catch (e, st) {
+    globalCrashNotifier.value = 'MEDIA_KIT INIT ERROR:\n$e\n\n$st';
+  }
 
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
@@ -61,6 +80,46 @@ class KawlaniPlayerApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
+      builder: (context, child) {
+        return ValueListenableBuilder<String?>(
+          valueListenable: globalCrashNotifier,
+          builder: (context, crashError, _) {
+            if (crashError != null) {
+              return Scaffold(
+                backgroundColor: const Color(0xFF1A0B0B),
+                appBar: AppBar(
+                  backgroundColor: Colors.red.shade900,
+                  title: const Text('Application Error Detected'),
+                  actions: [
+                    IconButton(
+                      icon: const Icon(Icons.copy_rounded),
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: crashError));
+                      },
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded),
+                      onPressed: () => globalCrashNotifier.value = null,
+                    ),
+                  ],
+                ),
+                body: SingleChildScrollView(
+                  padding: const EdgeInsets.all(16),
+                  child: SelectableText(
+                    crashError,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              );
+            }
+            return child ?? const SizedBox.shrink();
+          },
+        );
+      },
       home: initialLocked ? const LockScreen() : const HomeScreen(),
     );
   }

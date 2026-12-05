@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
@@ -32,6 +32,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   bool _showControls = true;
   bool _isScreenLocked = false;
   bool _isLooping = false;
+  String? _playerError;
   double _playbackSpeed = 1.0;
   Timer? _hideTimer;
   Timer? _sleepTimer;
@@ -50,6 +51,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
 
     _initPlayback();
+    _player.stream.error.listen((err) {
+      if (mounted && err.isNotEmpty) {
+        setState(() => _playerError = err);
+      }
+    });
     _startHideTimer();
   }
 
@@ -302,12 +308,47 @@ class _PlayerScreenState extends State<PlayerScreen> {
         onToggleControls: _toggleControls,
         child: Stack(
           children: [
-            Center(
+                        Center(
               child: Video(
                 controller: _controller,
                 controls: NoVideoControls,
               ),
             ),
+            if (_playerError != null)
+              Center(
+                child: Container(
+                  margin: const EdgeInsets.all(20),
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF221111),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: Colors.redAccent),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text(
+                        'Playback Error',
+                        style: TextStyle(
+                          color: Colors.redAccent,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 16,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      SelectableText(
+                        _playerError!,
+                        style: const TextStyle(color: Colors.white, fontSize: 12),
+                      ),
+                      const SizedBox(height: 12),
+                      ElevatedButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: const Text('Close'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             if (_isScreenLocked && _showControls)
               Positioned(
                 top: 32,
@@ -476,3 +517,4 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
   }
 }
+

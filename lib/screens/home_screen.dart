@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:photo_manager_image_provider/photo_manager_image_provider.dart';
 import 'package:provider/provider.dart';
@@ -188,31 +189,96 @@ class _HomeScreenState extends State<HomeScreen> {
       return const SettingsScreen();
     }
 
-    if (provider.isLoading) {
-      return const Center(
-        child: CircularProgressIndicator(color: Color(0xFF10B981)),
+        if (provider.isLoading) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircularProgressIndicator(color: Color(0xFF10B981)),
+              const SizedBox(height: 16),
+              Text(
+                provider.diagnosticLog,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white70, fontSize: 12),
+              ),
+            ],
+          ),
+        ),
       );
     }
 
-    if (provider.permissionDenied) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.folder_off_rounded,
-                size: 56, color: Colors.white38),
-            const SizedBox(height: 12),
-            const Text('Storage permission is required to load media'),
-            const SizedBox(height: 16),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF10B981),
-                foregroundColor: Colors.black,
+    if (provider.errorDetails != null || provider.permissionDenied) {
+      final errText = provider.errorDetails ?? 'Unknown storage error';
+      return SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: const Color(0xFF221111),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: Colors.redAccent),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.error_outline_rounded, color: Colors.redAccent),
+                  SizedBox(width: 8),
+                  Text(
+                    'Error Details',
+                    style: TextStyle(
+                      color: Colors.redAccent,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                    ),
+                  ),
+                ],
               ),
-              onPressed: () => PhotoManager.openSetting(),
-              child: const Text('Grant Permission'),
-            ),
-          ],
+              const SizedBox(height: 12),
+              SelectableText(
+                errText,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontFamily: 'monospace',
+                  fontSize: 12,
+                ),
+              ),
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF10B981),
+                      foregroundColor: Colors.black,
+                    ),
+                    onPressed: provider.loadMedia,
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('Retry'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => PhotoManager.openSetting(),
+                    icon: const Icon(Icons.settings_rounded, size: 18),
+                    label: const Text('App Permissions'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: errText));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Error copied to clipboard')),
+                      );
+                    },
+                    icon: const Icon(Icons.copy_rounded, size: 18),
+                    label: const Text('Copy Error'),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       );
     }
@@ -589,3 +655,4 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 }
+
