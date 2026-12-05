@@ -3,7 +3,6 @@ import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../core/services/web_media_simulator.dart';
 
 class RecentVideoItem {
   final String id;
@@ -57,11 +56,6 @@ class MediaProvider extends ChangeNotifier {
   List<AssetEntity> allAudios = [];
   List<RecentVideoItem> recentlyWatched = [];
   Set<String> seenVideoIds = <String>{};
-
-  // بيانات المحاكاة عند التشغيل في المتصفح (kIsWeb)
-  Map<String, List<DemoMediaItem>> simFolders = {};
-  List<DemoMediaItem> simVideos = [];
-  List<DemoMediaItem> simAudios = [];
 
   String searchQuery = '';
   bool isGridView = false;
@@ -128,30 +122,13 @@ class MediaProvider extends ChangeNotifier {
     }
   }
 
-  bool isSimFolderNew(String folderName) {
-    final items = simFolders[folderName] ?? const <DemoMediaItem>[];
-    return items.any((item) => !seenVideoIds.contains(item.id));
-  }
-
   Future<void> loadMedia() async {
     isLoading = true;
     errorDetails = null;
-    diagnosticLog = kIsWeb
-        ? 'Web Simulator Mode: Loading local & sample media...'
-        : 'Step 1: Requesting Android storage/media permissions...';
+    diagnosticLog = 'Step 1: Requesting Android storage/media permissions...';
     notifyListeners();
 
     try {
-      if (kIsWeb) {
-        await Future<void>.delayed(const Duration(milliseconds: 150));
-        simFolders = WebMediaSimulator.foldersMap;
-        simVideos = List<DemoMediaItem>.from(WebMediaSimulator.allVideos);
-        simAudios = List<DemoMediaItem>.from(WebMediaSimulator.allAudios);
-        diagnosticLog =
-            'Web Simulator Ready: ${simFolders.length} folders, ${simVideos.length} videos, ${simAudios.length} audios.';
-        return;
-      }
-
       final statuses = await [
         Permission.videos,
         Permission.audio,
@@ -195,8 +172,6 @@ class MediaProvider extends ChangeNotifier {
       final Map<String, bool> newFlags = {};
       List<AssetEntity> collectedVideos = [];
 
-      // إذا كان هذا أول مسح على الجهاز، نعتبر الفيديوهات الحالية معروفة مسبقاً
-      // حتى تظهر شارة "NEW" فقط على الفيديوهات الجديدة التي تضاف لاحقاً
       final bool isFirstScanEver = seenVideoIds.isEmpty;
 
       for (final path in paths) {
@@ -261,53 +236,6 @@ class MediaProvider extends ChangeNotifier {
       isLoading = false;
       notifyListeners();
     }
-  }
-
-  Future<DemoMediaItem?> pickLocalMedia({bool audioOnly = false}) async {
-    if (!kIsWeb) return null;
-    try {
-      errorDetails = null;
-      final picked =
-          await WebMediaSimulator.pickLocalMediaFile(audioOnly: audioOnly);
-      if (picked == null) return null;
-
-      simFolders = WebMediaSimulator.foldersMap;
-      simVideos = List<DemoMediaItem>.from(WebMediaSimulator.allVideos);
-      simAudios = List<DemoMediaItem>.from(WebMediaSimulator.allAudios);
-      diagnosticLog =
-          'Loaded local file "${picked.title}" (${simVideos.length} videos, ${simAudios.length} audios).';
-      notifyListeners();
-      return picked;
-    } catch (e, st) {
-      errorDetails = 'LOCAL FILE PICK ERROR:\n$e\n\n$st';
-      notifyListeners();
-      return null;
-    }
-  }
-
-  List<String> get filteredSimFolderNames {
-    var keys = simFolders.keys.where((name) {
-      if (searchQuery.isEmpty) return true;
-      return name.toLowerCase().contains(searchQuery.toLowerCase());
-    }).toList();
-    keys.sort((a, b) => sortAscending
-        ? a.toLowerCase().compareTo(b.toLowerCase())
-        : b.toLowerCase().compareTo(a.toLowerCase()));
-    return keys;
-  }
-
-  List<DemoMediaItem> get filteredSimVideos {
-    return simVideos.where((v) {
-      if (searchQuery.isEmpty) return true;
-      return v.title.toLowerCase().contains(searchQuery.toLowerCase());
-    }).toList();
-  }
-
-  List<DemoMediaItem> get filteredSimAudios {
-    return simAudios.where((a) {
-      if (searchQuery.isEmpty) return true;
-      return a.title.toLowerCase().contains(searchQuery.toLowerCase());
-    }).toList();
   }
 
   List<AssetPathEntity> get filteredFolders {
