@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:provider/provider.dart';
-import '../main.dart';
 import '../providers/media_provider.dart';
 import '../widgets/gesture_overlay.dart';
 import 'settings_screen.dart';
@@ -53,6 +52,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   static const _pipChannel = MethodChannel('com.alkawlani.kawlani_player/pip');
   static const _bgAudioChannel =
       MethodChannel('com.alkawlani.kawlani_player/background_audio');
+  static const _volumeChannel =
+      MethodChannel('com.alkawlani.kawlani_player/system_volume');
 
   late final Player _player;
   late final VideoController _controller;
@@ -107,7 +108,6 @@ class _PlayerScreenState extends State<PlayerScreen>
   @override
   void initState() {
     super.initState();
-    // استخدام edgeToEdge يمنع القفز والاهتزاز البصري عند الدخول والخروج من المشغل
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations(DeviceOrientation.values);
 
@@ -117,6 +117,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
 
     _bgAudioChannel.setMethodCallHandler(_handleNativeNotificationAction);
+    _volumeChannel.setMethodCallHandler(_handleNativeVolumeEvent);
+    _syncInitialSystemVolume();
 
     if (widget.playlist.isNotEmpty) {
       _queue = List<PlayerQueueItem>.from(widget.playlist);
@@ -193,6 +195,49 @@ class _PlayerScreenState extends State<PlayerScreen>
     _startHideTimer();
   }
 
+  Future<void> _syncInitialSystemVolume() async {
+    try {
+      final sysVol =
+          await _volumeChannel.invokeMethod<double>('getSystemVolume');
+      if (sysVol != null && mounted && !_isDisposed) {
+        setState(() {
+          _volumeBoostPercent = sysVol;
+          _isMuted = sysVol <= 0.5;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<dynamic> _handleNativeVolumeEvent(MethodCall call) async {
+    if (!mounted || _isDisposed) return;
+    if (call.method == 'onSystemVolumeChanged') {
+      final sysPercent = (call.arguments as num?)?.toDouble() ?? 100.0;
+      if (_volumeBoostPercent > 100.0 && sysPercent >= 99.0) {
+        return;
+      }
+      setState(() {
+        _volumeBoostPercent = sysPercent;
+        _isMuted = sysPercent <= 0.5;
+      });
+      await _player.setVolume(100.0);
+    }
+  }
+
+  Future<void> _applyUnifiedVolume(double percent) async {
+    final clamped = percent.clamp(0.0, 130.0);
+    if (clamped <= 100.0) {
+      await _volumeChannel.invokeMethod('setSystemVolume', {
+        'percent': clamped,
+      });
+      if (!_isDisposed) await _player.setVolume(100.0);
+    } else {
+      await _volumeChannel.invokeMethod('setSystemVolume', {
+        'percent': 100.0,
+      });
+      if (!_isDisposed) await _player.setVolume(clamped);
+    }
+  }
+
   void _showHudBanner(String text) {
     _hudTimer?.cancel();
     setState(() => _hudStatusMessage = text);
@@ -237,7 +282,6 @@ class _PlayerScreenState extends State<PlayerScreen>
     _isExiting = true;
     _saveProgress();
 
-    // إيقاف التشغيل وإعادة الاتجاه العمودي قبل إغلاق الصفحة لمنع أي اهتزاز بصري
     try {
       await _player.pause();
     } catch (_) {}
@@ -258,7 +302,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       await _player.open(Media(_currentPath));
       if (_isDisposed) return;
       await _player.setRate(_playbackSpeed);
-      await _player.setVolume(_isMuted ? 0.0 : _volumeBoostPercent);
+      await _applyUnifiedVolume(_isMuted ? 0.0 : _volumeBoostPercent);
       await _player.setPlaylistMode(
           _isLooping ? PlaylistMode.single : PlaylistMode.none);
 
@@ -320,21 +364,24 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (_isDisposed) return;
     try {
       if (!_isMuted) {
-        _preMuteVolume = _volumeBoostPercent > 0 ? _volumeBoostPercent : 100.0;
-        await _player.setVolume(0.0);
+        _preMuteVolume = _volumeBoostPercent > 5.0 ? _volumeBoostPercent : 70.0;
+        await _applyUnifiedVolume(0.0);
         if (mounted) {
-          setState(() => _isMuted = true);
-          _showHudBanner('تم كتم الصوت');
+          setState(() {
+            _isMuted = true;
+            _volumeBoostPercent = 0.0;
+          });
+          _showHudBanner('تم كتم صوت الهاتف');
         }
       } else {
-        final restore = _preMuteVolume > 0 ? _preMuteVolume : 100.0;
-        await _player.setVolume(restore);
+        final restore = _preMuteVolume > 5.0 ? _preMuteVolume : 70.0;
+        await _applyUnifiedVolume(restore);
         if (mounted) {
           setState(() {
             _isMuted = false;
             _volumeBoostPercent = restore;
           });
-          _showHudBanner('الصوت: ${restore.round()}%');
+          _showHudBanner('صوت الهاتف: ${restore.round()}%');
         }
       }
     } catch (_) {}
@@ -510,6 +557,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _sleepTimer?.cancel();
     _discSpinController.dispose();
     _bgAudioChannel.setMethodCallHandler(null);
+    _volumeChannel.setMethodCallHandler(null);
     MediaProvider.releasePlayer(_player);
     super.dispose();
   }
@@ -546,7 +594,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text(
-                          'Volume & +30% Extra Boost',
+                          'System Volume & +30% Boost',
                           style: TextStyle(
                             color: Colors.white,
                             fontSize: 16,
@@ -555,7 +603,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                         ),
                         Text(
                           boostAmount > 0
-                              ? '+$boostAmount% Boost'
+                              ? '100% +$boostAmount% Boost'
                               : '${_volumeBoostPercent.round()}%',
                           style: TextStyle(
                             color: isOverNormal ? Colors.redAccent : accent,
@@ -575,11 +623,9 @@ class _PlayerScreenState extends State<PlayerScreen>
                         setModalState(() => _volumeBoostPercent = val);
                         setState(() {
                           _volumeBoostPercent = val;
-                          _isMuted = val <= 0.0;
+                          _isMuted = val <= 0.5;
                         });
-                        if (!_isDisposed) {
-                          await _player.setVolume(val);
-                        }
+                        await _applyUnifiedVolume(val);
                       },
                     ),
                     Row(
@@ -592,9 +638,9 @@ class _PlayerScreenState extends State<PlayerScreen>
                               _volumeBoostPercent = 100.0;
                               _isMuted = false;
                             });
-                            if (!_isDisposed) await _player.setVolume(100.0);
+                            await _applyUnifiedVolume(100.0);
                           },
-                          child: const Text('Normal 100%',
+                          child: const Text('Phone Max 100%',
                               style: TextStyle(color: Colors.white70)),
                         ),
                         ElevatedButton(
@@ -608,7 +654,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                               _volumeBoostPercent = 130.0;
                               _isMuted = false;
                             });
-                            if (!_isDisposed) await _player.setVolume(130.0);
+                            await _applyUnifiedVolume(130.0);
                           },
                           child: const Text('Max +30% Boost'),
                         ),
@@ -864,6 +910,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         body: KawlaniGestureOverlay(
           player: _player,
           isScreenLocked: _isScreenLocked,
+          currentVolumePercent: _volumeBoostPercent,
           onToggleControls: _toggleControls,
           onHoldSpeedChanged: (isHolding2x) {
             if (_isDisposed) return;
@@ -873,7 +920,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           onVolumeBoostChanged: (vol) {
             setState(() {
               _volumeBoostPercent = vol;
-              _isMuted = vol <= 0.0;
+              _isMuted = vol <= 0.5;
             });
           },
           child: Stack(
@@ -907,7 +954,6 @@ class _PlayerScreenState extends State<PlayerScreen>
                     ),
                   ),
                 ),
-              // زر كتم الصوت في منتصف يسار الشاشة مقابل زر الدوران
               if (!_isScreenLocked && _showControls)
                 Positioned(
                   left: 10,
@@ -948,7 +994,6 @@ class _PlayerScreenState extends State<PlayerScreen>
                     ),
                   ),
                 ),
-              // زر الدوران في منتصف يمين الشاشة
               if (!_isScreenLocked && _showControls)
                 Positioned(
                   right: 10,
@@ -1204,7 +1249,6 @@ class _PlayerScreenState extends State<PlayerScreen>
                                         ? () => _playAtIndex(_currentIndex + 1)
                                         : null,
                                   ),
-                                  // زر ملاءمة الشاشة في الأسفل بدل زر الخيارات المكرر
                                   IconButton(
                                     tooltip: 'ملاءمة الشاشة (${_fitModeLabel()})',
                                     icon: Icon(_fitModeIcon(),

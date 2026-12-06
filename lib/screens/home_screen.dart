@@ -1,11 +1,11 @@
 ﻿import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:provider/provider.dart';
+import '../core/services/app_update_service.dart';
 import '../main.dart';
 import '../providers/media_provider.dart';
 import 'folder_videos_screen.dart';
@@ -20,7 +20,8 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  static const _shareChannel = MethodChannel('com.alkawlani.kawlani_player/share');
+  static const _shareChannel =
+      MethodChannel('com.alkawlani.kawlani_player/share');
 
   int _currentTab = 0;
   bool _isSearching = false;
@@ -35,6 +36,11 @@ class _HomeScreenState extends State<HomeScreen> {
     _autoGreetingTimer = Timer.periodic(const Duration(seconds: 20), (_) {
       if (mounted) {
         setState(() => _motivationTick++);
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        AppUpdateService.checkForUpdates(context);
       }
     });
   }
@@ -212,7 +218,6 @@ class _HomeScreenState extends State<HomeScreen> {
     return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
   }
 
-  // فتح فوري للفيديو المضغوط فقط لمنع التأخير والتعليق
   Future<void> _openVideosList(
     BuildContext context,
     MediaProvider provider,
@@ -742,7 +747,6 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
         actions: [
           if (_currentTab != 3) ...[
-            // زر الهلال والشمس (الوضع الليلي / النهاري) في الرئيسية
             IconButton(
               tooltip: isDark ? 'الوضع النهاري' : 'الوضع الليلي',
               icon: Icon(

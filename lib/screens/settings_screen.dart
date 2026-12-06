@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../core/services/app_lock_service.dart';
+import '../core/services/app_update_service.dart';
 import '../main.dart';
 import '../widgets/pattern_lock_pad.dart';
 
@@ -617,7 +618,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         const SizedBox(height: 24),
         Text(
-          'ABOUT DEVELOPER',
+          'ABOUT DEVELOPER & UPDATES',
           style: TextStyle(
             color: accent,
             fontWeight: FontWeight.bold,
@@ -692,6 +693,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   icon: const Icon(Icons.language_rounded, size: 20),
                   label: const Text(
                     'Visit Official Website (alkawlani.com)',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: accent,
+                    side: BorderSide(color: accent),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: () =>
+                      AppUpdateService.checkForUpdates(context, manual: true),
+                  icon: const Icon(Icons.system_update_rounded, size: 20),
+                  label: const Text(
+                    'التحقق من وجود تحديثات (v${AppUpdateService.currentAppVersion})',
                     style: TextStyle(fontWeight: FontWeight.bold),
                   ),
                 ),

@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.MediaMetadataRetriever
 import android.media.session.MediaSession
@@ -22,15 +23,19 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import kotlin.math.roundToInt
 
 class MainActivity : FlutterActivity() {
     private val bgAudioChannelName = "com.alkawlani.kawlani_player/background_audio"
     private val pipChannelName = "com.alkawlani.kawlani_player/pip"
     private val shareChannelName = "com.alkawlani.kawlani_player/share"
+    private val updaterChannelName = "com.alkawlani.kawlani_player/updater"
+    private val volumeChannelName = "com.alkawlani.kawlani_player/system_volume"
     private val channelId = "kawlani_bg_audio_channel"
     private val notificationId = 7071
 
     private var methodChannel: MethodChannel? = null
+    private var volumeChannel: MethodChannel? = null
     private var mediaSession: MediaSession? = null
     private var currentTitle: String = "KAWLANI Player"
     private var currentPath: String? = null
@@ -46,6 +51,7 @@ class MainActivity : FlutterActivity() {
         const val ACTION_NEXT = "com.alkawlani.kawlani_player.BG_NEXT"
         const val ACTION_CYCLE_MODE = "com.alkawlani.kawlani_player.BG_CYCLE_MODE"
         const val ACTION_CLOSE = "com.alkawlani.kawlani_player.BG_CLOSE"
+        const val ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
     }
 
     private val mediaActionReceiver = object : BroadcastReceiver() {
@@ -94,8 +100,35 @@ class MainActivity : FlutterActivity() {
                     }
                     cancelMediaNotification()
                 }
+                ACTION_VOLUME_CHANGED -> {
+                    val percent = getSystemMusicVolumePercent()
+                    runOnUiThread {
+                        volumeChannel?.invokeMethod("onSystemVolumeChanged", percent)
+                    }
+                }
             }
         }
+    }
+
+    private fun getSystemMusicVolumePercent(): Double {
+        return try {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            ((current.toDouble() / max.toDouble()) * 100.0).coerceIn(0.0, 100.0)
+        } catch (_: Exception) {
+            100.0
+        }
+    }
+
+    private fun setSystemMusicVolumePercent(percent: Double) {
+        try {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val clamped = percent.coerceIn(0.0, 100.0)
+            val targetIndex = ((clamped / 100.0) * max).roundToInt().coerceIn(0, max)
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetIndex, 0)
+        } catch (_: Exception) {}
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -103,6 +136,55 @@ class MainActivity : FlutterActivity() {
         createNotificationChannel()
         initMediaSession()
         registerMediaReceiver()
+
+        volumeChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, volumeChannelName)
+        volumeChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getSystemVolume" -> {
+                    result.success(getSystemMusicVolumePercent())
+                }
+                "setSystemVolume" -> {
+                    val percent = (call.argument<Number>("percent")?.toDouble()) ?: 100.0
+                    setSystemMusicVolumePercent(percent)
+                    result.success(getSystemMusicVolumePercent())
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, updaterChannelName)
+            .setMethodCallHandler { call, result ->
+                if (call.method == "installApk") {
+                    try {
+                        val path = call.argument<String>("path")
+                        if (path.isNullOrEmpty()) {
+                            result.error("INVALID_APK_PATH", "APK path is empty", null)
+                            return@setMethodCallHandler
+                        }
+                        val apkFile = File(path)
+                        if (!apkFile.exists()) {
+                            result.error("APK_NOT_FOUND", "APK file not found", null)
+                            return@setMethodCallHandler
+                        }
+                        val apkUri = FileProvider.getUriForFile(
+                            this,
+                            "$packageName.fileprovider",
+                            apkFile
+                        )
+                        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(apkUri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(installIntent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("INSTALL_APK_ERROR", e.message, null)
+                    }
+                } else {
+                    result.notImplemented()
+                }
+            }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, shareChannelName)
             .setMethodCallHandler { call, result ->
@@ -296,6 +378,7 @@ class MainActivity : FlutterActivity() {
             addAction(ACTION_NEXT)
             addAction(ACTION_CYCLE_MODE)
             addAction(ACTION_CLOSE)
+            addAction(ACTION_VOLUME_CHANGED)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(mediaActionReceiver, filter, Context.RECEIVER_EXPORTED)
