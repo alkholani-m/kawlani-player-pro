@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:photo_manager/photo_manager.dart';
 import 'package:provider/provider.dart';
 import '../providers/media_provider.dart';
 import '../widgets/gesture_overlay.dart';
@@ -16,13 +17,28 @@ enum VideoFitMode { contain, cover, fill }
 class PlayerQueueItem {
   final String id;
   final String title;
-  final String filePath;
+  String? filePath;
+  final AssetEntity? asset;
 
-  const PlayerQueueItem({
+  PlayerQueueItem({
     required this.id,
     required this.title,
-    required this.filePath,
+    this.filePath,
+    this.asset,
   });
+
+  Future<String?> resolvePath(MediaProvider? provider) async {
+    if (filePath != null && filePath!.isNotEmpty) return filePath;
+    if (asset != null) {
+      if (provider != null) {
+        filePath = await provider.resolveEntityPathFast(asset!);
+      } else {
+        final f = await asset!.file;
+        filePath = f?.path;
+      }
+    }
+    return filePath;
+  }
 }
 
 class PlayerScreen extends StatefulWidget {
@@ -31,7 +47,6 @@ class PlayerScreen extends StatefulWidget {
   final String mediaId;
   final List<PlayerQueueItem> playlist;
   final int initialIndex;
-  final Future<List<PlayerQueueItem>> Function()? asyncPlaylistLoader;
 
   const PlayerScreen({
     super.key,
@@ -40,7 +55,6 @@ class PlayerScreen extends StatefulWidget {
     required this.mediaId,
     this.playlist = const [],
     this.initialIndex = 0,
-    this.asyncPlaylistLoader,
   });
 
   @override
@@ -48,7 +62,7 @@ class PlayerScreen extends StatefulWidget {
 }
 
 class _PlayerScreenState extends State<PlayerScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   static const _pipChannel = MethodChannel('com.alkawlani.kawlani_player/pip');
   static const _bgAudioChannel =
       MethodChannel('com.alkawlani.kawlani_player/background_audio');
@@ -62,6 +76,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   late List<PlayerQueueItem> _queue;
   late int _currentIndex;
+  String _activeResolvedPath = '';
 
   bool _showControls = true;
   bool _isScreenLocked = false;
@@ -71,6 +86,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _isMuted = false;
   bool _isExiting = false;
   bool _isDisposed = false;
+  bool _isSwitchingTrack = false;
   double _playbackSpeed = 1.0;
   double _volumeBoostPercent = 100.0;
   double _preMuteVolume = 100.0;
@@ -84,9 +100,6 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   String get _currentTitle =>
       _queue.isNotEmpty ? _queue[_currentIndex].title : widget.title;
-
-  String get _currentPath =>
-      _queue.isNotEmpty ? _queue[_currentIndex].filePath : widget.filePath;
 
   String get _currentId =>
       _queue.isNotEmpty ? _queue[_currentIndex].id : widget.mediaId;
@@ -108,6 +121,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations(DeviceOrientation.values);
 
@@ -120,9 +134,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     _volumeChannel.setMethodCallHandler(_handleNativeVolumeEvent);
     _syncInitialSystemVolume();
 
+    _activeResolvedPath = widget.filePath;
     if (widget.playlist.isNotEmpty) {
-      _queue = List<PlayerQueueItem>.from(widget.playlist);
+      _queue = widget.playlist;
       _currentIndex = widget.initialIndex.clamp(0, _queue.length - 1);
+      _queue[_currentIndex].filePath = widget.filePath;
     } else {
       _queue = [
         PlayerQueueItem(
@@ -132,17 +148,6 @@ class _PlayerScreenState extends State<PlayerScreen>
         ),
       ];
       _currentIndex = 0;
-    }
-
-    if (widget.asyncPlaylistLoader != null) {
-      widget.asyncPlaylistLoader!().then((loadedQueue) {
-        if (!mounted || _isDisposed || loadedQueue.isEmpty) return;
-        final idx = loadedQueue.indexWhere((q) => q.id == _currentId);
-        setState(() {
-          _queue = loadedQueue;
-          _currentIndex = idx >= 0 ? idx : 0;
-        });
-      });
     }
 
     try {
@@ -193,6 +198,19 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
 
     _startHideTimer();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_isDisposed || _isExiting) return;
+    // عند إطفاء الشاشة أو الخروج من التطبيق أثناء التشغيل، فعّل خدمة الخلفية تلقائياً حتى لا ينقطع الصوت
+    if ((state == AppLifecycleState.paused ||
+            state == AppLifecycleState.inactive) &&
+        _player.state.playing &&
+        !_backgroundAudioActive) {
+      _backgroundAudioActive = true;
+      _syncBackgroundNotification();
+    }
   }
 
   Future<void> _syncInitialSystemVolume() async {
@@ -286,7 +304,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       await _player.pause();
     } catch (_) {}
     await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-    await Future<void>.delayed(const Duration(milliseconds: 80));
+    await Future<void>.delayed(const Duration(milliseconds: 70));
 
     if (mounted) {
       Navigator.of(context).pop();
@@ -297,9 +315,19 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (_isDisposed) return;
     try {
       _playerError = null;
+      final item = _queue[_currentIndex];
+      final resolved = await item.resolvePath(_mediaProvider);
+      if (resolved == null || resolved.isEmpty || _isDisposed) {
+        if (mounted && !_isDisposed) {
+          setState(() => _playerError = 'Unable to locate media file');
+        }
+        return;
+      }
+      _activeResolvedPath = resolved;
+
       await MediaProvider.registerAndStopPreviousPlayer(_player);
       if (_isDisposed) return;
-      await _player.open(Media(_currentPath));
+      await _player.open(Media(_activeResolvedPath));
       if (_isDisposed) return;
       await _player.setRate(_playbackSpeed);
       await _applyUnifiedVolume(_isMuted ? 0.0 : _volumeBoostPercent);
@@ -308,7 +336,8 @@ class _PlayerScreenState extends State<PlayerScreen>
 
       _mediaProvider?.markVideoAsSeen(_currentId);
 
-      final savedMs = _mediaProvider?.getSavedPositionMs(_currentPath) ?? 0;
+      final savedMs =
+          _mediaProvider?.getSavedPositionMs(_activeResolvedPath) ?? 0;
       if (savedMs > 2000 && mounted && !_isDisposed) {
         await _player.seek(Duration(milliseconds: savedMs));
       }
@@ -324,13 +353,20 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Future<void> _playAtIndex(int index) async {
-    if (_isDisposed || index < 0 || index >= _queue.length) return;
-    _saveProgress();
-    setState(() {
-      _currentIndex = index;
-      _playerError = null;
-    });
-    await _loadCurrentMedia();
+    if (_isDisposed || _isSwitchingTrack || index < 0 || index >= _queue.length) {
+      return;
+    }
+    _isSwitchingTrack = true;
+    try {
+      _saveProgress();
+      setState(() {
+        _currentIndex = index;
+        _playerError = null;
+      });
+      await _loadCurrentMedia();
+    } finally {
+      _isSwitchingTrack = false;
+    }
   }
 
   void _startHideTimer() {
@@ -495,7 +531,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         nextState ? 'startBackgroundAudio' : 'stopBackgroundAudio',
         {
           'title': _currentTitle,
-          'path': _currentPath,
+          'path': _activeResolvedPath,
           'loop': _isLooping,
           'autoContinue': _autoContinueNext,
           'hasPrevious': _hasPrevious,
@@ -516,7 +552,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     try {
       await _bgAudioChannel.invokeMethod('updateNotification', {
         'title': _currentTitle,
-        'path': _currentPath,
+        'path': _activeResolvedPath,
         'loop': _isLooping,
         'autoContinue': _autoContinueNext,
         'hasPrevious': _hasPrevious,
@@ -532,7 +568,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (_isDisposed) return;
     try {
       final provider = _mediaProvider;
-      if (provider == null) return;
+      if (provider == null || _activeResolvedPath.isEmpty) return;
       final pos = _player.state.position.inMilliseconds;
       final dur = _player.state.duration.inMilliseconds;
       if (dur > 0) {
@@ -540,7 +576,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           RecentVideoItem(
             id: _currentId,
             title: _currentTitle,
-            path: _currentPath,
+            path: _activeResolvedPath,
             positionMs: pos,
             durationMs: dur,
           ),
@@ -552,6 +588,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   @override
   void dispose() {
     _isDisposed = true;
+    WidgetsBinding.instance.removeObserver(this);
     _hideTimer?.cancel();
     _hudTimer?.cancel();
     _sleepTimer?.cancel();

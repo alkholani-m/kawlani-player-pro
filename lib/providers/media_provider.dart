@@ -1,7 +1,7 @@
 ﻿import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:photo_manager/photo_manager.dart';
@@ -102,6 +102,7 @@ class MediaProvider extends ChangeNotifier {
   }
 
   bool isLoading = true;
+  bool isLoadingMoreVideos = false;
   bool permissionDenied = false;
   String? errorDetails;
   String diagnosticLog = 'جاري تهيئة المشغل...';
@@ -112,14 +113,22 @@ class MediaProvider extends ChangeNotifier {
   Map<String, String> folderSubtitles = {};
   Map<String, FolderCategory> folderCategories = {};
 
+  AssetPathEntity? _allVideosPath;
+  int _totalVideoCount = 0;
+  int _loadedVideoPage = 0;
+  static const int _pageSize = 80;
+
   List<AssetEntity> allVideos = [];
   List<AssetEntity> allAudios = [];
   List<RecentVideoItem> recentlyWatched = [];
   Set<String> seenVideoIds = <String>{};
 
   final Map<String, Uint8List> thumbnailCache = {};
+  final Map<String, String> resolvedPathCache = {};
   final Map<String, int> assetFileSizes = {};
   final Set<String> _loadingThumbnails = <String>{};
+  int _activeThumbJobs = 0;
+  static const int _maxConcurrentThumbJobs = 3;
 
   String searchQuery = '';
   bool isGridView = false;
@@ -128,6 +137,8 @@ class MediaProvider extends ChangeNotifier {
 
   Timer? _realtimeDebounce;
   bool _observerAttached = false;
+
+  bool get hasMoreVideos => allVideos.length < _totalVideoCount;
 
   FilterOptionGroup _buildFilterOption() {
     return FilterOptionGroup(
@@ -166,6 +177,19 @@ class MediaProvider extends ChangeNotifier {
   void dispose() {
     _realtimeDebounce?.cancel();
     super.dispose();
+  }
+
+  Future<String?> resolveEntityPathFast(AssetEntity entity) async {
+    final cached = resolvedPathCache[entity.id];
+    if (cached != null && cached.isNotEmpty) return cached;
+    try {
+      final file = await entity.file;
+      if (file != null && file.path.isNotEmpty) {
+        resolvedPathCache[entity.id] = file.path;
+        return file.path;
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<void> _loadSortPrefs() async {
@@ -236,14 +260,19 @@ class MediaProvider extends ChangeNotifier {
     final cached = thumbnailCache[entity.id];
     if (cached != null) return cached;
     if (_loadingThumbnails.contains(entity.id)) return null;
+    if (_activeThumbJobs >= _maxConcurrentThumbJobs) return null;
 
     _loadingThumbnails.add(entity.id);
+    _activeThumbJobs++;
     try {
       final bytes = await entity.thumbnailDataWithSize(
-        const ThumbnailSize(240, 140),
-        quality: 75,
+        const ThumbnailSize(220, 128),
+        quality: 70,
       );
       if (bytes != null && bytes.isNotEmpty) {
+        if (thumbnailCache.length > 250) {
+          thumbnailCache.remove(thumbnailCache.keys.first);
+        }
         thumbnailCache[entity.id] = bytes;
         notifyListeners();
         return bytes;
@@ -253,35 +282,36 @@ class MediaProvider extends ChangeNotifier {
       return null;
     } finally {
       _loadingThumbnails.remove(entity.id);
+      _activeThumbJobs = (_activeThumbJobs - 1).clamp(0, 10);
     }
   }
 
-  ({String subtitle, FolderCategory category}) _classifyFolder(
+  ({String subtitle, FolderCategory category}) _classifyFolderFast(
     AssetPathEntity path,
-    String? samplePath,
+    String? relativePath,
   ) {
     final nameLower = path.name.toLowerCase();
-    final fullLower = (samplePath ?? '').toLowerCase();
+    final relLower = (relativePath ?? '').toLowerCase();
 
-    final isExternalSd = fullLower.contains('/storage/') &&
-        !fullLower.contains('/storage/emulated/0');
+    final isExternalSd = relLower.contains('/storage/') &&
+        !relLower.contains('/storage/emulated/0');
 
     String locationHint = isExternalSd ? 'الذاكرة الخارجية SD' : 'ذاكرة الهاتف';
-    if (fullLower.contains('/android/media/')) {
+    if (relLower.contains('android/media')) {
       locationHint = '$locationHint • Android/media';
-    } else if (fullLower.contains('/dcim/')) {
+    } else if (relLower.contains('dcim')) {
       locationHint = '$locationHint • DCIM';
-    } else if (fullLower.contains('/movies/')) {
+    } else if (relLower.contains('movies')) {
       locationHint = '$locationHint • Movies';
     }
 
     if (isExternalSd) {
       return (subtitle: locationHint, category: FolderCategory.sdCard);
     }
-    if (nameLower.contains('download') || fullLower.contains('/download/')) {
+    if (nameLower.contains('download') || relLower.contains('download')) {
       return (subtitle: locationHint, category: FolderCategory.downloads);
     }
-    if (nameLower.contains('camera') || fullLower.contains('/dcim/camera')) {
+    if (nameLower.contains('camera') || relLower.contains('dcim/camera')) {
       return (subtitle: locationHint, category: FolderCategory.camera);
     }
     if (nameLower.contains('whatsapp')) {
@@ -297,6 +327,26 @@ class MediaProvider extends ChangeNotifier {
       return (subtitle: locationHint, category: FolderCategory.movies);
     }
     return (subtitle: locationHint, category: FolderCategory.standard);
+  }
+
+  Future<void> loadMoreVideos() async {
+    if (isLoadingMoreVideos || !hasMoreVideos || _allVideosPath == null) return;
+    isLoadingMoreVideos = true;
+    notifyListeners();
+    try {
+      _loadedVideoPage++;
+      final nextBatch = await _allVideosPath!.getAssetListPaged(
+        page: _loadedVideoPage,
+        size: _pageSize,
+      );
+      if (nextBatch.isNotEmpty) {
+        allVideos.addAll(nextBatch);
+      }
+    } catch (_) {
+    } finally {
+      isLoadingMoreVideos = false;
+      notifyListeners();
+    }
   }
 
   Future<void> loadMedia({bool silent = false}) async {
@@ -333,7 +383,7 @@ class MediaProvider extends ChangeNotifier {
 
       permissionDenied = false;
       if (!silent) {
-        diagnosticLog = 'جاري مسح المجلدات والفيديوهات...';
+        diagnosticLog = 'جاري تحميل المجلدات...';
         notifyListeners();
       }
 
@@ -350,7 +400,7 @@ class MediaProvider extends ChangeNotifier {
       final Map<String, bool> newFlags = {};
       final Map<String, String> subtitles = {};
       final Map<String, FolderCategory> categories = {};
-      List<AssetEntity> collectedVideos = [];
+      List<AssetEntity> firstVideosBatch = [];
 
       final bool isFirstScanEver = seenVideoIds.isEmpty;
 
@@ -359,23 +409,25 @@ class MediaProvider extends ChangeNotifier {
           final count = await path.assetCountAsync;
           if (count > 0) {
             if (path.isAll) {
-              collectedVideos =
-                  await path.getAssetListPaged(page: 0, size: count);
+              _allVideosPath = path;
+              _totalVideoCount = count;
+              _loadedVideoPage = 0;
+              firstVideosBatch = await path.getAssetListPaged(
+                page: 0,
+                size: _pageSize,
+              );
             } else {
               cleanFolders.add(path);
               counts[path.id] = count;
+
+              // قراءة سريعة لأحدث 6 فيديوهات فقط لمعرفة المسار وشارة NEW دون فتح الملفات
               final sampleAssets =
-                  await path.getAssetListPaged(page: 0, size: 25);
+                  await path.getAssetListPaged(page: 0, size: 6);
+              final relPath = sampleAssets.isNotEmpty
+                  ? sampleAssets.first.relativePath
+                  : null;
 
-              String? sampleFilePath;
-              if (sampleAssets.isNotEmpty) {
-                try {
-                  final f = await sampleAssets.first.file;
-                  sampleFilePath = f?.path;
-                } catch (_) {}
-              }
-
-              final info = _classifyFolder(path, sampleFilePath);
+              final info = _classifyFolderFast(path, relPath);
               subtitles[path.id] = info.subtitle;
               categories[path.id] = info.category;
 
@@ -394,26 +446,21 @@ class MediaProvider extends ChangeNotifier {
       }
 
       if (isFirstScanEver) {
-        for (final v in collectedVideos) {
+        for (final v in firstVideosBatch) {
           seenVideoIds.add(v.id);
         }
         final prefs = await SharedPreferences.getInstance();
         await prefs.setStringList(_seenVideoIdsKey, seenVideoIds.toList());
       }
 
-      allVideos = collectedVideos;
+      allVideos = firstVideosBatch;
       videoFolders = cleanFolders;
       folderCounts = counts;
       folderHasNewVideos = newFlags;
       folderSubtitles = subtitles;
       folderCategories = categories;
 
-      // تحميل أول 12 صورة مصغرة فقط أثناء البداية والبقية تدريجياً عند التمرير
-      for (final vid in allVideos.take(12)) {
-        // ignore: unawaited_futures
-        getThumbnailForEntity(vid);
-      }
-
+      // تحميل الصوتيات بدفعة خفيفة (أول 120 ملف صوتي)
       final audioPaths = await PhotoManager.getAssetPathList(
         type: RequestType.audio,
         hasAll: true,
@@ -421,14 +468,16 @@ class MediaProvider extends ChangeNotifier {
       );
       if (audioPaths.isNotEmpty) {
         final audioCount = await audioPaths.first.assetCountAsync;
-        allAudios = await audioPaths.first.getAssetListPaged(
-          page: 0,
-          size: audioCount > 0 ? audioCount : 300,
-        );
+        if (audioCount > 0) {
+          allAudios = await audioPaths.first.getAssetListPaged(
+            page: 0,
+            size: audioCount < 120 ? audioCount : 120,
+          );
+        }
       }
 
       diagnosticLog =
-          'تم تحميل ${videoFolders.length} مجلد و ${allVideos.length} فيديو';
+          'جاهز • ${videoFolders.length} مجلد و $_totalVideoCount فيديو';
     } catch (e, stack) {
       if (!silent) {
         errorDetails = 'MEDIA SCAN EXCEPTION:\n$e\n\nSTACK TRACE:\n$stack';

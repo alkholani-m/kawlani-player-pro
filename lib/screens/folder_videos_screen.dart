@@ -23,10 +23,17 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
 
   List<AssetEntity> _videos = [];
   bool _isLoading = true;
+  bool _isLoadingMore = false;
   bool _isOpeningVideo = false;
+  int _totalCount = 0;
+  int _currentPage = 0;
+  static const int _pageSize = 80;
+
   String? _errorText;
   MediaSortOption _localSortOption = MediaSortOption.date;
   bool _localSortAsc = false;
+
+  bool get _hasMore => _videos.length < _totalCount;
 
   @override
   void initState() {
@@ -41,10 +48,11 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
     });
 
     try {
-      final count = await widget.folder.assetCountAsync;
+      _totalCount = await widget.folder.assetCountAsync;
+      _currentPage = 0;
       final list = await widget.folder.getAssetListPaged(
         page: 0,
-        size: count > 0 ? count : 300,
+        size: _pageSize,
       );
       if (!mounted) return;
       setState(() {
@@ -57,6 +65,28 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
           _errorText = 'FOLDER VIDEOS ERROR (${widget.folder.name}):\n$e\n\n$st';
           _isLoading = false;
         });
+      }
+    }
+  }
+
+  Future<void> _loadMoreFolderVideos() async {
+    if (_isLoadingMore || !_hasMore) return;
+    setState(() => _isLoadingMore = true);
+    try {
+      _currentPage++;
+      final nextBatch = await widget.folder.getAssetListPaged(
+        page: _currentPage,
+        size: _pageSize,
+      );
+      if (mounted && nextBatch.isNotEmpty) {
+        setState(() {
+          _videos.addAll(nextBatch);
+        });
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) {
+        setState(() => _isLoadingMore = false);
       }
     }
   }
@@ -176,49 +206,35 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
     try {
       final provider = context.read<MediaProvider>();
       final target = list[index];
-      await provider.markVideoAsSeen(target.id, folderId: widget.folder.id);
+      // ignore: unawaited_futures
+      provider.markVideoAsSeen(target.id, folderId: widget.folder.id);
 
-      final targetFile = await target.file;
-      if (targetFile == null) return;
+      final targetPath = await provider.resolveEntityPathFast(target);
+      if (targetPath == null || targetPath.isEmpty) return;
 
-      final initialItem = PlayerQueueItem(
-        id: target.id,
-        title: target.title ?? 'Video',
-        filePath: targetFile.path,
-      );
-
-      Future<List<PlayerQueueItem>> buildQueueAsync() async {
-        final queue = <PlayerQueueItem>[];
-        for (final item in list.take(80)) {
-          if (item.id == target.id) {
-            queue.add(initialItem);
-          } else {
-            final f = await item.file;
-            if (f != null) {
-              queue.add(
-                PlayerQueueItem(
-                  id: item.id,
-                  title: item.title ?? 'Video',
-                  filePath: f.path,
-                ),
-              );
-            }
-          }
-        }
-        return queue;
-      }
+      final lazyQueue = list
+          .map(
+            (e) => PlayerQueueItem(
+              id: e.id,
+              title: e.title ?? 'Video',
+              filePath: e.id == target.id
+                  ? targetPath
+                  : provider.resolvedPathCache[e.id],
+              asset: e,
+            ),
+          )
+          .toList();
 
       if (!mounted) return;
       await Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => PlayerScreen(
-            filePath: targetFile.path,
+            filePath: targetPath,
             title: target.title ?? 'Video',
             mediaId: target.id,
-            playlist: [initialItem],
-            initialIndex: 0,
-            asyncPlaylistLoader: buildQueueAsync,
+            playlist: lazyQueue,
+            initialIndex: index,
           ),
         ),
       );
@@ -470,164 +486,194 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
                       child: Text('No videos in this folder',
                           style: TextStyle(color: subTextColor)),
                     )
-                  : ListView.separated(
-                      padding: const EdgeInsets.all(16),
-                      itemCount: sortedList.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 12),
-                      itemBuilder: (context, index) {
-                        final video = sortedList[index];
-                        final isNew = !provider.seenVideoIds.contains(video.id);
-                        final Uint8List? thumbBytes =
-                            provider.thumbnailCache[video.id];
-                        if (thumbBytes == null) {
-                          // ignore: unawaited_futures
-                          provider.getThumbnailForEntity(video);
+                  : NotificationListener<ScrollNotification>(
+                      onNotification: (scrollInfo) {
+                        if (scrollInfo.metrics.pixels >=
+                            scrollInfo.metrics.maxScrollExtent - 350) {
+                          _loadMoreFolderVideos();
                         }
-                        final savedMatch = provider.recentlyWatched
-                            .where((r) => r.id == video.id);
-                        final progress = savedMatch.isNotEmpty
-                            ? savedMatch.first.progress
-                            : 0.0;
-
-                        return InkWell(
-                          onTap: () => _openVideoAt(sortedList, index),
-                          onLongPress: () => _showFolderVideoOptions(
-                              context, sortedList, index),
-                          borderRadius: BorderRadius.circular(12),
-                          child: Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: cardColor,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: isNew
-                                    ? Colors.redAccent.withValues(alpha: 0.55)
-                                    : accent.withValues(alpha: 0.14),
+                        return false;
+                      },
+                      child: ListView.separated(
+                        padding: const EdgeInsets.all(16),
+                        itemCount: sortedList.length + (_hasMore ? 1 : 0),
+                        separatorBuilder: (_, __) => const SizedBox(height: 12),
+                        itemBuilder: (context, index) {
+                          if (index >= sortedList.length) {
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 16),
+                              child: Center(
+                                child: SizedBox(
+                                  width: 24,
+                                  height: 24,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.5,
+                                    color: accent,
+                                  ),
+                                ),
                               ),
-                            ),
-                            child: Row(
-                              children: [
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: Container(
-                                    width: 118,
-                                    height: 68,
-                                    color: Colors.black54,
-                                    child: Stack(
-                                      fit: StackFit.expand,
-                                      children: [
-                                        if (thumbBytes != null)
-                                          Image.memory(
-                                            thumbBytes,
-                                            fit: BoxFit.cover,
-                                            gaplessPlayback: true,
-                                          )
-                                        else
-                                          Center(
-                                            child: Icon(
-                                              Icons.play_circle_fill_rounded,
-                                              color: accent,
-                                              size: 30,
+                            );
+                          }
+
+                          final video = sortedList[index];
+                          final isNew =
+                              !provider.seenVideoIds.contains(video.id);
+                          final Uint8List? thumbBytes =
+                              provider.thumbnailCache[video.id];
+                          if (thumbBytes == null) {
+                            // ignore: unawaited_futures
+                            provider.getThumbnailForEntity(video);
+                          }
+                          final savedMatch = provider.recentlyWatched
+                              .where((r) => r.id == video.id);
+                          final progress = savedMatch.isNotEmpty
+                              ? savedMatch.first.progress
+                              : 0.0;
+
+                          return InkWell(
+                            onTap: () => _openVideoAt(sortedList, index),
+                            onLongPress: () => _showFolderVideoOptions(
+                                context, sortedList, index),
+                            borderRadius: BorderRadius.circular(12),
+                            child: Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: cardColor,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: isNew
+                                      ? Colors.redAccent.withValues(alpha: 0.55)
+                                      : accent.withValues(alpha: 0.14),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Container(
+                                      width: 118,
+                                      height: 68,
+                                      color: Colors.black54,
+                                      child: Stack(
+                                        fit: StackFit.expand,
+                                        children: [
+                                          if (thumbBytes != null)
+                                            Image.memory(
+                                              thumbBytes,
+                                              fit: BoxFit.cover,
+                                              gaplessPlayback: true,
+                                            )
+                                          else
+                                            Center(
+                                              child: Icon(
+                                                Icons.play_circle_fill_rounded,
+                                                color: accent,
+                                                size: 30,
+                                              ),
                                             ),
-                                          ),
-                                        if (isNew)
+                                          if (isNew)
+                                            Positioned(
+                                              top: 4,
+                                              left: 4,
+                                              child: Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                        horizontal: 5,
+                                                        vertical: 2),
+                                                decoration: BoxDecoration(
+                                                  color: Colors.redAccent,
+                                                  borderRadius:
+                                                      BorderRadius.circular(4),
+                                                ),
+                                                child: const Text(
+                                                  'NEW',
+                                                  style: TextStyle(
+                                                    color: Colors.white,
+                                                    fontSize: 8,
+                                                    fontWeight: FontWeight.w900,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
                                           Positioned(
-                                            top: 4,
-                                            left: 4,
+                                            right: 4,
+                                            bottom: progress > 0 ? 7 : 4,
                                             child: Container(
                                               padding:
                                                   const EdgeInsets.symmetric(
                                                       horizontal: 5,
                                                       vertical: 2),
                                               decoration: BoxDecoration(
-                                                color: Colors.redAccent,
+                                                color: Colors.black87,
                                                 borderRadius:
                                                     BorderRadius.circular(4),
                                               ),
-                                              child: const Text(
-                                                'NEW',
-                                                style: TextStyle(
-                                                  color: Colors.white,
-                                                  fontSize: 8,
-                                                  fontWeight: FontWeight.w900,
-                                                ),
+                                              child: Text(
+                                                _formatDuration(video.duration),
+                                                style: const TextStyle(
+                                                    color: Colors.white,
+                                                    fontSize: 10,
+                                                    fontWeight:
+                                                        FontWeight.bold),
                                               ),
                                             ),
                                           ),
-                                        Positioned(
-                                          right: 4,
-                                          bottom: progress > 0 ? 7 : 4,
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(
-                                                horizontal: 5, vertical: 2),
-                                            decoration: BoxDecoration(
-                                              color: Colors.black87,
-                                              borderRadius:
-                                                  BorderRadius.circular(4),
+                                          if (progress > 0)
+                                            Positioned(
+                                              left: 0,
+                                              right: 0,
+                                              bottom: 0,
+                                              child: LinearProgressIndicator(
+                                                value: progress.clamp(0.0, 1.0),
+                                                minHeight: 3.5,
+                                                backgroundColor: Colors.white24,
+                                                valueColor:
+                                                    AlwaysStoppedAnimation<
+                                                        Color>(accent),
+                                              ),
                                             ),
-                                            child: Text(
-                                              _formatDuration(video.duration),
-                                              style: const TextStyle(
-                                                  color: Colors.white,
-                                                  fontSize: 10,
-                                                  fontWeight: FontWeight.bold),
-                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          video.title ?? 'Untitled Video',
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: textColor,
+                                            fontWeight: FontWeight.w600,
+                                            fontSize: 14,
                                           ),
                                         ),
-                                        if (progress > 0)
-                                          Positioned(
-                                            left: 0,
-                                            right: 0,
-                                            bottom: 0,
-                                            child: LinearProgressIndicator(
-                                              value: progress.clamp(0.0, 1.0),
-                                              minHeight: 3.5,
-                                              backgroundColor: Colors.white24,
-                                              valueColor:
-                                                  AlwaysStoppedAnimation<Color>(
-                                                      accent),
-                                            ),
-                                          ),
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          '${video.width}x${video.height}',
+                                          style: TextStyle(
+                                              color: subTextColor,
+                                              fontSize: 12),
+                                        ),
                                       ],
                                     ),
                                   ),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        video.title ?? 'Untitled Video',
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          color: textColor,
-                                          fontWeight: FontWeight.w600,
-                                          fontSize: 14,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 6),
-                                      Text(
-                                        '${video.width}x${video.height}',
-                                        style: TextStyle(
-                                            color: subTextColor, fontSize: 12),
-                                      ),
-                                    ],
+                                  IconButton(
+                                    icon: Icon(Icons.more_vert_rounded,
+                                        color: subTextColor),
+                                    onPressed: () => _showFolderVideoOptions(
+                                        context, sortedList, index),
                                   ),
-                                ),
-                                IconButton(
-                                  icon: Icon(Icons.more_vert_rounded,
-                                      color: subTextColor),
-                                  onPressed: () => _showFolderVideoOptions(
-                                      context, sortedList, index),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
-                          ),
-                        );
-                      },
+                          );
+                        },
+                      ),
                     ),
     );
   }

@@ -18,7 +18,7 @@ class AppReleaseInfo {
 }
 
 class AppUpdateService {
-  static const String currentAppVersion = '1.0.0';
+  static const String currentAppVersion = '1.0.1';
   static const String _latestReleaseApi =
       'https://api.github.com/repos/alkholani-m/kawlani-player-pro/releases/latest';
   static const _updaterChannel =

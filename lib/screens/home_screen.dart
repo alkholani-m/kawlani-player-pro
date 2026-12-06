@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../core/services/app_update_service.dart';
 import '../main.dart';
 import '../providers/media_provider.dart';
+import '../widgets/kawlani_fast_scrollbar.dart';
 import 'folder_videos_screen.dart';
 import 'player_screen.dart';
 import 'settings_screen.dart';
@@ -27,6 +28,9 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isSearching = false;
   bool _isOpeningMedia = false;
   final TextEditingController _searchController = TextEditingController();
+  final ScrollController _foldersScrollController = ScrollController();
+  final ScrollController _videosScrollController = ScrollController();
+  final ScrollController _musicScrollController = ScrollController();
   Timer? _autoGreetingTimer;
   int _motivationTick = 0;
 
@@ -49,6 +53,9 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     _autoGreetingTimer?.cancel();
     _searchController.dispose();
+    _foldersScrollController.dispose();
+    _videosScrollController.dispose();
+    _musicScrollController.dispose();
     super.dispose();
   }
 
@@ -228,52 +235,39 @@ class _HomeScreenState extends State<HomeScreen> {
     _isOpeningMedia = true;
     try {
       final target = entities[startIndex];
-      await provider.markVideoAsSeen(target.id);
-      final targetFile = await target.file;
-      if (targetFile == null) {
+      // ignore: unawaited_futures
+      provider.markVideoAsSeen(target.id);
+
+      final targetPath = await provider.resolveEntityPathFast(target);
+      if (targetPath == null || targetPath.isEmpty) {
         globalCrashNotifier.value =
             'FILE NULL ERROR: Could not resolve file for ${target.title} (${target.id})';
         return;
       }
 
-      final initialItem = PlayerQueueItem(
-        id: target.id,
-        title: target.title ?? 'Video',
-        filePath: targetFile.path,
-      );
-
-      Future<List<PlayerQueueItem>> buildQueueAsync() async {
-        final queue = <PlayerQueueItem>[];
-        for (final item in entities.take(80)) {
-          if (item.id == target.id) {
-            queue.add(initialItem);
-          } else {
-            final f = await item.file;
-            if (f != null) {
-              queue.add(
-                PlayerQueueItem(
-                  id: item.id,
-                  title: item.title ?? 'Video',
-                  filePath: f.path,
-                ),
-              );
-            }
-          }
-        }
-        return queue;
-      }
+      final lazyQueue = entities
+          .map(
+            (e) => PlayerQueueItem(
+              id: e.id,
+              title: e.title ?? 'Video',
+              filePath: e.id == target.id
+                  ? targetPath
+                  : provider.resolvedPathCache[e.id],
+              asset: e,
+            ),
+          )
+          .toList();
 
       if (!context.mounted) return;
       await Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => PlayerScreen(
-            filePath: targetFile.path,
+            filePath: targetPath,
             title: target.title ?? 'Media',
             mediaId: target.id,
-            playlist: [initialItem],
-            initialIndex: 0,
-            asyncPlaylistLoader: buildQueueAsync,
+            playlist: lazyQueue,
+            initialIndex: startIndex,
           ),
         ),
       );
@@ -284,25 +278,45 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _openSingleAudio(
+  Future<void> _openAudiosList(
     BuildContext context,
     MediaProvider provider,
-    AssetEntity audio,
+    List<AssetEntity> audios,
+    int startIndex,
   ) async {
     if (_isOpeningMedia) return;
     _isOpeningMedia = true;
     try {
-      await provider.markVideoAsSeen(audio.id);
-      final file = await audio.file;
-      if (file == null) return;
+      final target = audios[startIndex];
+      // ignore: unawaited_futures
+      provider.markVideoAsSeen(target.id);
+
+      final targetPath = await provider.resolveEntityPathFast(target);
+      if (targetPath == null || targetPath.isEmpty) return;
+
+      final lazyQueue = audios
+          .map(
+            (a) => PlayerQueueItem(
+              id: a.id,
+              title: a.title ?? 'Audio Track',
+              filePath: a.id == target.id
+                  ? targetPath
+                  : provider.resolvedPathCache[a.id],
+              asset: a,
+            ),
+          )
+          .toList();
+
       if (!context.mounted) return;
       await Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => PlayerScreen(
-            filePath: file.path,
-            title: audio.title ?? 'Audio Track',
-            mediaId: audio.id,
+            filePath: targetPath,
+            title: target.title ?? 'Audio Track',
+            mediaId: target.id,
+            playlist: lazyQueue,
+            initialIndex: startIndex,
           ),
         ),
       );
@@ -794,23 +808,26 @@ class _HomeScreenState extends State<HomeScreen> {
       body: _buildBody(provider, accent, cardColor),
       floatingActionButton:
           (_currentTab != 3 && provider.recentlyWatched.isNotEmpty)
-              ? FloatingActionButton(
-                  backgroundColor: accent,
-                  foregroundColor: Colors.black,
-                  onPressed: () {
-                    final last = provider.recentlyWatched.first;
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => PlayerScreen(
-                          filePath: last.path,
-                          title: last.title,
-                          mediaId: last.id,
+              ? Padding(
+                  padding: const EdgeInsets.only(right: 18),
+                  child: FloatingActionButton(
+                    backgroundColor: accent,
+                    foregroundColor: Colors.black,
+                    onPressed: () {
+                      final last = provider.recentlyWatched.first;
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => PlayerScreen(
+                            filePath: last.path,
+                            title: last.title,
+                            mediaId: last.id,
+                          ),
                         ),
-                      ),
-                    );
-                  },
-                  child: const Icon(Icons.play_arrow_rounded, size: 32),
+                      );
+                    },
+                    child: const Icon(Icons.play_arrow_rounded, size: 32),
+                  ),
                 )
               : null,
       bottomNavigationBar: NavigationBar(
@@ -1053,285 +1070,293 @@ class _HomeScreenState extends State<HomeScreen> {
     final textColor = AppThemeController.effectiveText;
     final subTextColor = AppThemeController.effectiveSubText;
 
-    return RefreshIndicator(
-      color: accent,
-      onRefresh: provider.loadMedia,
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          _buildSmartGreetingBanner(accent, cardColor),
-          if (provider.recentlyWatched.isNotEmpty) ...[
+    return KawlaniFastScrollbar(
+      controller: _foldersScrollController,
+      totalItems: folders.length,
+      child: RefreshIndicator(
+        color: accent,
+        onRefresh: provider.loadMedia,
+        child: ListView(
+          controller: _foldersScrollController,
+          padding: const EdgeInsets.fromLTRB(16, 16, 26, 16),
+          children: [
+            _buildSmartGreetingBanner(accent, cardColor),
+            if (provider.recentlyWatched.isNotEmpty) ...[
+              Row(
+                children: [
+                  const Icon(Icons.history_rounded,
+                      color: Color(0xFFEAB308), size: 18),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Recently Watched',
+                    style: TextStyle(
+                      color: textColor,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                height: 118,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: provider.recentlyWatched.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 12),
+                  itemBuilder: (context, index) {
+                    final item = provider.recentlyWatched[index];
+                    final matchingEntity = provider.allVideos
+                        .where((v) => v.id == item.id)
+                        .firstOrNull;
+                    return InkWell(
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => PlayerScreen(
+                              filePath: item.path,
+                              title: item.title,
+                              mediaId: item.id,
+                            ),
+                          ),
+                        );
+                      },
+                      borderRadius: BorderRadius.circular(14),
+                      child: Container(
+                        width: 162,
+                        decoration: BoxDecoration(
+                          color: cardColor,
+                          borderRadius: BorderRadius.circular(14),
+                          border:
+                              Border.all(color: accent.withValues(alpha: 0.3)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _buildVideoThumbnailBox(
+                              provider: provider,
+                              videoId: item.id,
+                              durationText: item.durationMs > 0
+                                  ? _formatDuration(item.durationMs ~/ 1000)
+                                  : '',
+                              progress: item.progress,
+                              accent: accent,
+                              entity: matchingEntity,
+                              width: 162,
+                              height: 82,
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(8, 6, 8, 4),
+                              child: Text(
+                                item.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: textColor,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 20),
+            ],
             Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Icon(Icons.history_rounded,
-                    color: Color(0xFFEAB308), size: 18),
-                const SizedBox(width: 8),
                 Text(
-                  'Recently Watched',
+                  '${folders.length} Folders',
                   style: TextStyle(
-                    color: textColor,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 15,
+                    color: subTextColor,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () => _openFileExplorerSheet(context),
+                  icon:
+                      Icon(Icons.folder_open_rounded, color: accent, size: 16),
+                  label: Text(
+                    'File Explorer',
+                    style: TextStyle(color: accent, fontSize: 12),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-            SizedBox(
-              height: 118,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: provider.recentlyWatched.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 12),
+            const SizedBox(height: 8),
+            if (provider.isGridView)
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: folders.length,
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2,
+                  crossAxisSpacing: 12,
+                  mainAxisSpacing: 12,
+                  childAspectRatio: 1.22,
+                ),
                 itemBuilder: (context, index) {
-                  final item = provider.recentlyWatched[index];
-                  final matchingEntity = provider.allVideos
-                      .where((v) => v.id == item.id)
-                      .firstOrNull;
+                  final folder = folders[index];
+                  final count = provider.folderCounts[folder.id] ?? 0;
+                  final isNew = provider.folderHasNewVideos[folder.id] ?? false;
+                  final subLocation = provider.folderSubtitles[folder.id] ?? '';
+                  final cat = provider.folderCategories[folder.id] ??
+                      FolderCategory.standard;
+
                   return InkWell(
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => PlayerScreen(
-                            filePath: item.path,
-                            title: item.title,
-                            mediaId: item.id,
-                          ),
-                        ),
-                      );
-                    },
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => FolderVideosScreen(folder: folder),
+                      ),
+                    ),
                     borderRadius: BorderRadius.circular(14),
                     child: Container(
-                      width: 162,
+                      padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
                         color: cardColor,
                         borderRadius: BorderRadius.circular(14),
-                        border:
-                            Border.all(color: accent.withValues(alpha: 0.3)),
+                        border: Border.all(
+                          color: isNew
+                              ? Colors.redAccent.withValues(alpha: 0.6)
+                              : accent.withValues(alpha: 0.14),
+                        ),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          _buildVideoThumbnailBox(
-                            provider: provider,
-                            videoId: item.id,
-                            durationText: item.durationMs > 0
-                                ? _formatDuration(item.durationMs ~/ 1000)
-                                : '',
-                            progress: item.progress,
-                            accent: accent,
-                            entity: matchingEntity,
-                            width: 162,
-                            height: 82,
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Icon(_iconForFolder(cat),
+                                  color: accent, size: 32),
+                              if (isNew) _buildRedNewBadge(),
+                            ],
                           ),
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(8, 6, 8, 4),
-                            child: Text(
-                              item.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
+                          const SizedBox(height: 8),
+                          Text(
+                            folder.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
                                 color: textColor,
-                                fontWeight: FontWeight.w600,
-                                fontSize: 12,
-                              ),
-                            ),
+                                fontWeight: FontWeight.bold,
+                                fontSize: 15),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            subLocation.isNotEmpty
+                                ? '$count videos • $subLocation'
+                                : '$count videos',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: subTextColor, fontSize: 11),
                           ),
                         ],
                       ),
                     ),
                   );
                 },
-              ),
-            ),
-            const SizedBox(height: 20),
-          ],
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                '${folders.length} Folders',
-                style: TextStyle(
-                  color: subTextColor,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              TextButton.icon(
-                onPressed: () => _openFileExplorerSheet(context),
-                icon: Icon(Icons.folder_open_rounded, color: accent, size: 16),
-                label: Text(
-                  'File Explorer',
-                  style: TextStyle(color: accent, fontSize: 12),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          if (provider.isGridView)
-            GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: folders.length,
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                crossAxisSpacing: 12,
-                mainAxisSpacing: 12,
-                childAspectRatio: 1.22,
-              ),
-              itemBuilder: (context, index) {
-                final folder = folders[index];
-                final count = provider.folderCounts[folder.id] ?? 0;
-                final isNew = provider.folderHasNewVideos[folder.id] ?? false;
-                final subLocation = provider.folderSubtitles[folder.id] ?? '';
-                final cat = provider.folderCategories[folder.id] ??
-                    FolderCategory.standard;
+              )
+            else
+              ListView.separated(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: folders.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 10),
+                itemBuilder: (context, index) {
+                  final folder = folders[index];
+                  final count = provider.folderCounts[folder.id] ?? 0;
+                  final isNew = provider.folderHasNewVideos[folder.id] ?? false;
+                  final subLocation = provider.folderSubtitles[folder.id] ?? '';
+                  final cat = provider.folderCategories[folder.id] ??
+                      FolderCategory.standard;
 
-                return InkWell(
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => FolderVideosScreen(folder: folder),
-                    ),
-                  ),
-                  borderRadius: BorderRadius.circular(14),
-                  child: Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: cardColor,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: isNew
-                            ? Colors.redAccent.withValues(alpha: 0.6)
-                            : accent.withValues(alpha: 0.14),
+                  return InkWell(
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => FolderVideosScreen(folder: folder),
                       ),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Icon(_iconForFolder(cat), color: accent, size: 32),
-                            if (isNew) _buildRedNewBadge(),
-                          ],
+                    borderRadius: BorderRadius.circular(14),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: cardColor,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: isNew
+                              ? Colors.redAccent.withValues(alpha: 0.55)
+                              : accent.withValues(alpha: 0.12),
                         ),
-                        const SizedBox(height: 8),
-                        Text(
-                          folder.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                              color: textColor,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 15),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          subLocation.isNotEmpty
-                              ? '$count videos • $subLocation'
-                              : '$count videos',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: subTextColor, fontSize: 11),
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              },
-            )
-          else
-            ListView.separated(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: folders.length,
-              separatorBuilder: (_, __) => const SizedBox(height: 10),
-              itemBuilder: (context, index) {
-                final folder = folders[index];
-                final count = provider.folderCounts[folder.id] ?? 0;
-                final isNew = provider.folderHasNewVideos[folder.id] ?? false;
-                final subLocation = provider.folderSubtitles[folder.id] ?? '';
-                final cat = provider.folderCategories[folder.id] ??
-                    FolderCategory.standard;
-
-                return InkWell(
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => FolderVideosScreen(folder: folder),
-                    ),
-                  ),
-                  borderRadius: BorderRadius.circular(14),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 12),
-                    decoration: BoxDecoration(
-                      color: cardColor,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: isNew
-                            ? Colors.redAccent.withValues(alpha: 0.55)
-                            : accent.withValues(alpha: 0.12),
                       ),
-                    ),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 48,
-                          height: 48,
-                          decoration: BoxDecoration(
-                            color: accent.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(12),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 48,
+                            height: 48,
+                            decoration: BoxDecoration(
+                              color: accent.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Icon(_iconForFolder(cat),
+                                color: accent, size: 28),
                           ),
-                          child: Icon(_iconForFolder(cat),
-                              color: accent, size: 28),
-                        ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Flexible(
-                                    child: Text(
-                                      folder.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: textColor,
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 16,
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        folder.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: textColor,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 16,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                  if (isNew) _buildRedNewBadge(),
-                                ],
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                subLocation.isNotEmpty
-                                    ? '$count videos • $subLocation'
-                                    : '$count videos',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                    color: subTextColor, fontSize: 12),
-                              ),
-                            ],
+                                    if (isNew) _buildRedNewBadge(),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  subLocation.isNotEmpty
+                                      ? '$count videos • $subLocation'
+                                      : '$count videos',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                      color: subTextColor, fontSize: 12),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                        Icon(Icons.chevron_right_rounded, color: subTextColor),
-                      ],
+                          Icon(Icons.chevron_right_rounded,
+                              color: subTextColor),
+                        ],
+                      ),
                     ),
-                  ),
-                );
-              },
-            ),
-        ],
+                  );
+                },
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -1342,78 +1367,108 @@ class _HomeScreenState extends State<HomeScreen> {
     final textColor = AppThemeController.effectiveText;
     final subTextColor = AppThemeController.effectiveSubText;
 
-    return ListView.separated(
-      padding: const EdgeInsets.all(16),
-      itemCount: videos.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 12),
-      itemBuilder: (context, index) {
-        final video = videos[index];
-        final isNew = !provider.seenVideoIds.contains(video.id);
-        final savedMatch =
-            provider.recentlyWatched.where((r) => r.id == video.id);
-        final progress =
-            savedMatch.isNotEmpty ? savedMatch.first.progress : 0.0;
-
-        return InkWell(
-          onTap: () => _openVideosList(context, provider, videos, index),
-          onLongPress: () =>
-              _showVideoActionsSheet(context, provider, videos, index),
-          borderRadius: BorderRadius.circular(12),
-          child: Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: cardColor,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: isNew
-                    ? Colors.redAccent.withValues(alpha: 0.5)
-                    : accent.withValues(alpha: 0.12),
-              ),
-            ),
-            child: Row(
-              children: [
-                _buildVideoThumbnailBox(
-                  provider: provider,
-                  videoId: video.id,
-                  durationText: _formatDuration(video.duration),
-                  progress: progress,
-                  accent: accent,
-                  isNew: isNew,
-                  entity: video,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        video.title ?? 'Untitled Video',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: textColor,
-                          fontWeight: FontWeight.w600,
-                          fontSize: 14,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        '${video.width}x${video.height}',
-                        style: TextStyle(color: subTextColor, fontSize: 12),
-                      ),
-                    ],
+    return KawlaniFastScrollbar(
+      controller: _videosScrollController,
+      totalItems: videos.length,
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (scrollInfo) {
+          if (scrollInfo.metrics.pixels >=
+              scrollInfo.metrics.maxScrollExtent - 350) {
+            provider.loadMoreVideos();
+          }
+          return false;
+        },
+        child: ListView.separated(
+          controller: _videosScrollController,
+          padding: const EdgeInsets.fromLTRB(16, 16, 26, 16),
+          itemCount: videos.length + (provider.hasMoreVideos ? 1 : 0),
+          separatorBuilder: (_, __) => const SizedBox(height: 12),
+          itemBuilder: (context, index) {
+            if (index >= videos.length) {
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                child: Center(
+                  child: SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.5,
+                      color: accent,
+                    ),
                   ),
                 ),
-                IconButton(
-                  icon: Icon(Icons.more_vert_rounded, color: subTextColor),
-                  onPressed: () =>
-                      _showVideoActionsSheet(context, provider, videos, index),
+              );
+            }
+
+            final video = videos[index];
+            final isNew = !provider.seenVideoIds.contains(video.id);
+            final savedMatch =
+                provider.recentlyWatched.where((r) => r.id == video.id);
+            final progress =
+                savedMatch.isNotEmpty ? savedMatch.first.progress : 0.0;
+
+            return InkWell(
+              onTap: () => _openVideosList(context, provider, videos, index),
+              onLongPress: () =>
+                  _showVideoActionsSheet(context, provider, videos, index),
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: cardColor,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: isNew
+                        ? Colors.redAccent.withValues(alpha: 0.5)
+                        : accent.withValues(alpha: 0.12),
+                  ),
                 ),
-              ],
-            ),
-          ),
-        );
-      },
+                child: Row(
+                  children: [
+                    _buildVideoThumbnailBox(
+                      provider: provider,
+                      videoId: video.id,
+                      durationText: _formatDuration(video.duration),
+                      progress: progress,
+                      accent: accent,
+                      isNew: isNew,
+                      entity: video,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            video.title ?? 'Untitled Video',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: textColor,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 14,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            '${video.width}x${video.height}',
+                            style: TextStyle(color: subTextColor, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: Icon(Icons.more_vert_rounded, color: subTextColor),
+                      onPressed: () => _showVideoActionsSheet(
+                          context, provider, videos, index),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
     );
   }
 
@@ -1423,39 +1478,44 @@ class _HomeScreenState extends State<HomeScreen> {
     final textColor = AppThemeController.effectiveText;
     final subTextColor = AppThemeController.effectiveSubText;
 
-    return ListView.separated(
-      padding: const EdgeInsets.all(16),
-      itemCount: audios.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 10),
-      itemBuilder: (context, index) {
-        final audio = audios[index];
-        return ListTile(
-          onTap: () => _openSingleAudio(context, provider, audio),
-          tileColor: cardColor,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          leading: Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: accent.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(10),
+    return KawlaniFastScrollbar(
+      controller: _musicScrollController,
+      totalItems: audios.length,
+      child: ListView.separated(
+        controller: _musicScrollController,
+        padding: const EdgeInsets.fromLTRB(16, 16, 26, 16),
+        itemCount: audios.length,
+        separatorBuilder: (_, __) => const SizedBox(height: 10),
+        itemBuilder: (context, index) {
+          final audio = audios[index];
+          return ListTile(
+            onTap: () => _openAudiosList(context, provider, audios, index),
+            tileColor: cardColor,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            leading: Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.15),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(Icons.music_note_rounded, color: accent),
             ),
-            child: Icon(Icons.music_note_rounded, color: accent),
-          ),
-          title: Text(
-            audio.title ?? 'Audio Track',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: textColor, fontSize: 14),
-          ),
-          subtitle: Text(
-            _formatDuration(audio.duration),
-            style: TextStyle(color: subTextColor, fontSize: 12),
-          ),
-          trailing: Icon(Icons.play_arrow_rounded, color: accent),
-        );
-      },
+            title: Text(
+              audio.title ?? 'Audio Track',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: textColor, fontSize: 14),
+            ),
+            subtitle: Text(
+              _formatDuration(audio.duration),
+              style: TextStyle(color: subTextColor, fontSize: 12),
+            ),
+            trailing: Icon(Icons.play_arrow_rounded, color: accent),
+          );
+        },
+      ),
     );
   }
 }
