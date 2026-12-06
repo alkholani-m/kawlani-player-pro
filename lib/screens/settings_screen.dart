@@ -24,6 +24,7 @@ class AppThemeController {
   static const String _themeKey = 'kawlani_selected_theme_id';
   static const String _patternKey = 'kawlani_lock_pattern_seq';
   static const String _patternEnabledKey = 'kawlani_pattern_lock_enabled';
+  static const String _userNameKey = 'kawlani_user_display_name';
 
   static const List<AppThemePreset> presets = [
     AppThemePreset(
@@ -59,6 +60,8 @@ class AppThemeController {
   static final ValueNotifier<AppThemePreset> activeTheme =
       ValueNotifier<AppThemePreset>(presets.first);
 
+  static final ValueNotifier<String> userName = ValueNotifier<String>('');
+
   static Future<void> loadSavedTheme() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -69,8 +72,20 @@ class AppThemeController {
           activeTheme.value = match.first;
         }
       }
+      userName.value = (prefs.getString(_userNameKey) ?? '').trim();
     } catch (e, st) {
-      globalCrashNotifier.value = 'LOAD THEME ERROR:\n$e\n\n$st';
+      globalCrashNotifier.value = 'LOAD SETTINGS ERROR:\n$e\n\n$st';
+    }
+  }
+
+  static Future<void> setUserName(String name) async {
+    try {
+      final cleaned = name.trim();
+      userName.value = cleaned;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_userNameKey, cleaned);
+    } catch (e, st) {
+      globalCrashNotifier.value = 'SAVE USER NAME ERROR:\n$e\n\n$st';
     }
   }
 
@@ -134,11 +149,20 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   bool _isAppLocked = false;
   bool _isPatternLocked = false;
+  late final TextEditingController _nameController;
 
   @override
   void initState() {
     super.initState();
+    _nameController =
+        TextEditingController(text: AppThemeController.userName.value);
     _loadLockStates();
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadLockStates() async {
@@ -154,6 +178,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (e, st) {
       globalCrashNotifier.value = 'LOAD LOCK STATES ERROR:\n$e\n\n$st';
     }
+  }
+
+  Future<void> _saveUserName() async {
+    await AppThemeController.setUserName(_nameController.text);
+    if (!mounted) return;
+    FocusScope.of(context).unfocus();
+    final saved = AppThemeController.userName.value;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          saved.isEmpty ? 'تم مسح الاسم بنجاح' : 'تم حفظ الاسم: $saved',
+        ),
+      ),
+    );
+    setState(() {});
   }
 
   Future<void> _openPortfolio() async {
@@ -349,6 +388,82 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        Text(
+          'PERSONAL PROFILE & GREETING',
+          style: TextStyle(
+            color: accent,
+            fontWeight: FontWeight.bold,
+            fontSize: 12,
+            letterSpacing: 1.1,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: cardColor,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: Colors.white10),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'اسمك الشخصي (يظهر في ترحيب وعبارات الرئيسية)',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _nameController,
+                      textDirection: TextDirection.rtl,
+                      style: const TextStyle(color: Colors.white, fontSize: 15),
+                      decoration: InputDecoration(
+                        hintText: 'اكتب اسمك هنا (مثال: محمد)',
+                        hintStyle: const TextStyle(
+                            color: Colors.white38, fontSize: 13),
+                        filled: true,
+                        fillColor: Colors.black26,
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 12),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                      onSubmitted: (_) => _saveUserName(),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: accent,
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 13),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: _saveUserName,
+                    icon: const Icon(Icons.check_rounded, size: 18),
+                    label: const Text(
+                      'حفظ',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
         Text(
           'THEME & COLORS',
           style: TextStyle(

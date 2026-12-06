@@ -1,4 +1,5 @@
-﻿import 'dart:io';
+﻿import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -22,11 +23,156 @@ class _HomeScreenState extends State<HomeScreen> {
   int _currentTab = 0;
   bool _isSearching = false;
   final TextEditingController _searchController = TextEditingController();
+  Timer? _autoGreetingTimer;
+  int _motivationTick = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _autoGreetingTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (mounted) {
+        setState(() => _motivationTick++);
+      }
+    });
+  }
 
   @override
   void dispose() {
+    _autoGreetingTimer?.cancel();
     _searchController.dispose();
     super.dispose();
+  }
+
+  bool _isNearPrayerTime(DateTime now) {
+    final totalMinutes = now.hour * 60 + now.minute;
+    // نوافذ أوقات الصلوات الخمس التقريبية (قبل الأذان بـ 10 دقائق وحتى 25 دقيقة بعده)
+    const prayerWindows = <(int, int)>[
+      (4 * 60 + 40, 5 * 60 + 25),   // الفجر
+      (11 * 60 + 50, 12 * 60 + 35), // الظهر
+      (15 * 60 + 10, 15 * 60 + 50), // العصر
+      (17 * 60 + 40, 18 * 60 + 20), // المغرب
+      (19 * 60 + 0, 19 * 60 + 45),  // العشاء
+    ];
+    for (final window in prayerWindows) {
+      if (totalMinutes >= window.$1 && totalMinutes <= window.$2) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Widget _buildSmartGreetingBanner(Color accent, Color cardColor) {
+    return ValueListenableBuilder<String>(
+      valueListenable: AppThemeController.userName,
+      builder: (context, savedName, _) {
+        final now = DateTime.now();
+        final hasName = savedName.isNotEmpty;
+        final callName = hasName ? ' يا $savedName' : '';
+        final directName = hasName ? ' $savedName' : '';
+
+        final quotes = <String>[
+          'كيف الحال$callName؟',
+          'إذا لم تنهض اليوم لن تنهض غداً',
+          'هل تريد تحقيق أحلامك؟ قم الآن',
+          'اسعَ الآن، فالنجاح ينتظر خطوتك الأولى',
+        ];
+        final activeQuote = quotes[_motivationTick % quotes.length];
+
+        late final String headline;
+        late final String subline;
+        late final IconData icon;
+
+        final totalMinutes = now.hour * 60 + now.minute;
+        final isAfterMidnight = totalMinutes >= 0 && totalMinutes < (4 * 60 + 40);
+        final isMorning = now.hour >= 5 && now.hour < 12;
+        final isFridayDaytime =
+            now.weekday == DateTime.friday && now.hour >= 6 && now.hour < 18;
+
+        if (_isNearPrayerTime(now)) {
+          headline = 'لا يلهيك المسلسلات عن الصلاة$callName';
+          subline = 'حان الآن موعد الصلاة، بادر إليها في وقتها';
+          icon = Icons.mosque_rounded;
+        } else if (isAfterMidnight) {
+          headline = 'قم نم لتصبح ناجحاً$callName';
+          subline = 'الراحة المبكرة سر النشاط والإنجاز غداً';
+          icon = Icons.bedtime_rounded;
+        } else if (isFridayDaytime) {
+          headline = 'جمعة مباركة$callName';
+          subline = activeQuote;
+          icon = Icons.auto_awesome_rounded;
+        } else if (isMorning) {
+          headline = 'صباح الخير$directName';
+          subline = activeQuote;
+          icon = Icons.wb_sunny_rounded;
+        } else {
+          headline = 'مساء الخير$directName';
+          subline = activeQuote;
+          icon = Icons.nights_stay_rounded;
+        }
+
+        return Container(
+          margin: const EdgeInsets.only(bottom: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: cardColor,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: accent.withValues(alpha: 0.45)),
+            gradient: LinearGradient(
+              begin: Alignment.centerRight,
+              end: Alignment.centerLeft,
+              colors: [
+                accent.withValues(alpha: 0.16),
+                cardColor,
+              ],
+            ),
+          ),
+          child: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Row(
+              children: [
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.18),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(icon, color: accent, size: 22),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        headline,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 350),
+                        child: Text(
+                          subline,
+                          key: ValueKey<String>(subline),
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   String _formatDuration(int seconds) {
@@ -653,7 +799,6 @@ class _HomeScreenState extends State<HomeScreen> {
   }) {
     final Uint8List? cachedBytes = provider.thumbnailCache[videoId];
     if (cachedBytes == null && entity != null) {
-      // طلب تحميل الصورة المصغرة في الخلفية
       // ignore: unawaited_futures
       provider.getThumbnailForEntity(entity);
     }
@@ -835,6 +980,7 @@ class _HomeScreenState extends State<HomeScreen> {
       child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          _buildSmartGreetingBanner(accent, cardColor),
           if (provider.recentlyWatched.isNotEmpty) ...[
             const Row(
               children: [
@@ -881,8 +1027,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       decoration: BoxDecoration(
                         color: cardColor,
                         borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                            color: accent.withValues(alpha: 0.3)),
+                        border:
+                            Border.all(color: accent.withValues(alpha: 0.3)),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
