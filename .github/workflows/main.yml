@@ -32,13 +32,12 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > android/app/kawlani-release-key.jks
-            cat <<EOF > android/key.properties
-          storePassword=$STORE_PASSWORD
-          keyPassword=$KEY_PASSWORD
-          keyAlias=$KEY_ALIAS
-          storeFile=kawlani-release-key.jks
-          EOF
+            echo "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > android/app/kawlani-release-key.jks
+            CLEAN_ALIAS=$(printf '%s' "$KEY_ALIAS" | tr -d '\r\n ')
+            CLEAN_STORE_PASS=$(printf '%s' "$STORE_PASSWORD" | tr -d '\r\n')
+            CLEAN_KEY_PASS=$(printf '%s' "$KEY_PASSWORD" | tr -d '\r\n')
+            printf "storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=kawlani-release-key.jks\n" \
+              "$CLEAN_STORE_PASS" "$CLEAN_KEY_PASS" "$CLEAN_ALIAS" > android/key.properties
           fi
 
       - name: Get Flutter dependencies
