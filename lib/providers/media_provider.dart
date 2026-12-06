@@ -1,8 +1,13 @@
 ﻿import 'dart:convert';
-import 'package:flutter/foundation.dart';
+import 'dart:typed_data';
+import 'package:flutter/material.dart';
+import 'package:media_kit/media_kit.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../main.dart';
+
+enum MediaSortOption { date, name, size }
 
 class RecentVideoItem {
   final String id;
@@ -10,6 +15,9 @@ class RecentVideoItem {
   final String path;
   final int positionMs;
   final int durationMs;
+  final int width;
+  final int height;
+  final int durationSec;
 
   RecentVideoItem({
     required this.id,
@@ -17,6 +25,9 @@ class RecentVideoItem {
     required this.path,
     required this.positionMs,
     required this.durationMs,
+    this.width = 0,
+    this.height = 0,
+    this.durationSec = 0,
   });
 
   double get progress =>
@@ -28,6 +39,9 @@ class RecentVideoItem {
         'path': path,
         'positionMs': positionMs,
         'durationMs': durationMs,
+        'width': width,
+        'height': height,
+        'durationSec': durationSec,
       };
 
   factory RecentVideoItem.fromJson(Map<String, dynamic> json) =>
@@ -37,12 +51,43 @@ class RecentVideoItem {
         path: json['path'] ?? '',
         positionMs: json['positionMs'] ?? 0,
         durationMs: json['durationMs'] ?? 1,
+        width: json['width'] ?? 0,
+        height: json['height'] ?? 0,
+        durationSec: json['durationSec'] ?? 0,
       );
 }
 
 class MediaProvider extends ChangeNotifier {
   static const String _seenVideoIdsKey = 'kawlani_seen_video_ids';
   static const String _recentVideosKey = 'kawlani_recent_videos';
+  static const String _sortOptionKey = 'kawlani_sort_option';
+  static const String _sortAscKey = 'kawlani_sort_asc';
+
+  static Player? activeGlobalPlayer;
+
+  static Future<void> registerAndStopPreviousPlayer(Player nextPlayer) async {
+    try {
+      final prev = activeGlobalPlayer;
+      if (prev != null && !identical(prev, nextPlayer)) {
+        await prev.pause();
+        await prev.stop();
+      }
+      activeGlobalPlayer = nextPlayer;
+    } catch (e, st) {
+      globalCrashNotifier.value = 'STOP PREVIOUS PLAYER ERROR:\n$e\n\n$st';
+    }
+  }
+
+  static Future<void> releasePlayer(Player player) async {
+    try {
+      if (identical(activeGlobalPlayer, player)) {
+        activeGlobalPlayer = null;
+      }
+      await player.dispose();
+    } catch (e, st) {
+      globalCrashNotifier.value = 'RELEASE PLAYER ERROR:\n$e\n\n$st';
+    }
+  }
 
   bool isLoading = true;
   bool permissionDenied = false;
@@ -57,9 +102,14 @@ class MediaProvider extends ChangeNotifier {
   List<RecentVideoItem> recentlyWatched = [];
   Set<String> seenVideoIds = <String>{};
 
+  final Map<String, Uint8List> thumbnailCache = {};
+  final Map<String, int> assetFileSizes = {};
+  final Set<String> _loadingThumbnails = <String>{};
+
   String searchQuery = '';
   bool isGridView = false;
-  bool sortAscending = true;
+  MediaSortOption sortOption = MediaSortOption.date;
+  bool sortAscending = false;
 
   FilterOptionGroup _buildFilterOption() {
     return FilterOptionGroup(
@@ -73,9 +123,46 @@ class MediaProvider extends ChangeNotifier {
   }
 
   Future<void> init() async {
+    await _loadSortPrefs();
     await _loadSeenVideos();
     await _loadRecentHistory();
     await loadMedia();
+  }
+
+  Future<void> _loadSortPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final optName = prefs.getString(_sortOptionKey);
+      if (optName != null) {
+        sortOption = MediaSortOption.values.firstWhere(
+          (e) => e.name == optName,
+          orElse: () => MediaSortOption.date,
+        );
+      }
+      sortAscending = prefs.getBool(_sortAscKey) ?? false;
+    } catch (e, st) {
+      errorDetails = 'LOAD SORT PREFS ERROR:\n$e\n\n$st';
+    }
+  }
+
+  Future<void> setSortOption(MediaSortOption option, {bool? ascending}) async {
+    if (ascending != null) {
+      sortAscending = ascending;
+    } else if (sortOption == option) {
+      sortAscending = !sortAscending;
+    } else {
+      sortOption = option;
+      sortAscending = option == MediaSortOption.name;
+    }
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_sortOptionKey, sortOption.name);
+      await prefs.setBool(_sortAscKey, sortAscending);
+    } catch (e, st) {
+      errorDetails = 'SAVE SORT PREFS ERROR:\n$e\n\n$st';
+      notifyListeners();
+    }
   }
 
   Future<void> _loadSeenVideos() async {
@@ -83,8 +170,8 @@ class MediaProvider extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       final list = prefs.getStringList(_seenVideoIdsKey) ?? const <String>[];
       seenVideoIds = list.toSet();
-    } catch (e) {
-      errorDetails = 'LOAD SEEN VIDEOS ERROR:\n$e';
+    } catch (e, st) {
+      errorDetails = 'LOAD SEEN VIDEOS ERROR:\n$e\n\n$st';
     }
   }
 
@@ -99,8 +186,8 @@ class MediaProvider extends ChangeNotifier {
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setStringList(_seenVideoIdsKey, seenVideoIds.toList());
-      } catch (e) {
-        errorDetails = 'SAVE SEEN VIDEOS ERROR:\n$e';
+      } catch (e, st) {
+        errorDetails = 'SAVE SEEN VIDEOS ERROR:\n$e\n\n$st';
         notifyListeners();
       }
     }
@@ -116,10 +203,51 @@ class MediaProvider extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setStringList(_seenVideoIdsKey, seenVideoIds.toList());
-    } catch (e) {
-      errorDetails = 'SAVE FOLDER SEEN ERROR:\n$e';
+    } catch (e, st) {
+      errorDetails = 'SAVE FOLDER SEEN ERROR:\n$e\n\n$st';
       notifyListeners();
     }
+  }
+
+  Future<Uint8List?> getThumbnailForEntity(AssetEntity entity) async {
+    final cached = thumbnailCache[entity.id];
+    if (cached != null) return cached;
+    if (_loadingThumbnails.contains(entity.id)) return null;
+
+    _loadingThumbnails.add(entity.id);
+    try {
+      final bytes = await entity.thumbnailDataWithSize(
+        const ThumbnailSize(240, 140),
+        quality: 75,
+      );
+      if (bytes != null && bytes.isNotEmpty) {
+        thumbnailCache[entity.id] = bytes;
+        notifyListeners();
+        return bytes;
+      }
+      return null;
+    } catch (e) {
+      errorDetails = 'THUMBNAIL ERROR (${entity.title ?? entity.id}):\n$e';
+      return null;
+    } finally {
+      _loadingThumbnails.remove(entity.id);
+    }
+  }
+
+  Future<int> getAssetSizeBytes(AssetEntity entity) async {
+    final cached = assetFileSizes[entity.id];
+    if (cached != null) return cached;
+    try {
+      final file = await entity.file;
+      if (file != null && await file.exists()) {
+        final len = await file.length();
+        assetFileSizes[entity.id] = len;
+        return len;
+      }
+    } catch (e) {
+      errorDetails = 'FILE SIZE ERROR (${entity.title ?? entity.id}):\n$e';
+    }
+    return 0;
   }
 
   Future<void> loadMedia() async {
@@ -214,6 +342,11 @@ class MediaProvider extends ChangeNotifier {
       folderCounts = counts;
       folderHasNewVideos = newFlags;
 
+      for (final vid in allVideos.take(24)) {
+        // ignore: unawaited_futures
+        getThumbnailForEntity(vid);
+      }
+
       diagnosticLog = 'Step 4: Scanning audio tracks...';
       notifyListeners();
 
@@ -244,24 +377,67 @@ class MediaProvider extends ChangeNotifier {
       return f.name.toLowerCase().contains(searchQuery.toLowerCase());
     }).toList();
 
-    list.sort((a, b) => sortAscending
-        ? a.name.toLowerCase().compareTo(b.name.toLowerCase())
-        : b.name.toLowerCase().compareTo(a.name.toLowerCase()));
+    list.sort((a, b) {
+      switch (sortOption) {
+        case MediaSortOption.name:
+          return sortAscending
+              ? a.name.toLowerCase().compareTo(b.name.toLowerCase())
+              : b.name.toLowerCase().compareTo(a.name.toLowerCase());
+        case MediaSortOption.size:
+          final ca = folderCounts[a.id] ?? 0;
+          final cb = folderCounts[b.id] ?? 0;
+          return sortAscending ? ca.compareTo(cb) : cb.compareTo(ca);
+        case MediaSortOption.date:
+          return sortAscending
+              ? a.name.toLowerCase().compareTo(b.name.toLowerCase())
+              : b.name.toLowerCase().compareTo(a.name.toLowerCase());
+      }
+    });
     return list;
   }
 
   List<AssetEntity> get filteredVideos {
-    return allVideos.where((v) {
+    var list = allVideos.where((v) {
       if (searchQuery.isEmpty) return true;
       return (v.title ?? '').toLowerCase().contains(searchQuery.toLowerCase());
     }).toList();
+
+    list.sort((a, b) {
+      switch (sortOption) {
+        case MediaSortOption.name:
+          final ta = (a.title ?? '').toLowerCase();
+          final tb = (b.title ?? '').toLowerCase();
+          return sortAscending ? ta.compareTo(tb) : tb.compareTo(ta);
+        case MediaSortOption.size:
+          final sa = assetFileSizes[a.id] ?? (a.width * a.height * a.duration);
+          final sb = assetFileSizes[b.id] ?? (b.width * b.height * b.duration);
+          return sortAscending ? sa.compareTo(sb) : sb.compareTo(sa);
+        case MediaSortOption.date:
+          final da = a.createDateSecond ?? 0;
+          final db = b.createDateSecond ?? 0;
+          return sortAscending ? da.compareTo(db) : db.compareTo(da);
+      }
+    });
+    return list;
   }
 
   List<AssetEntity> get filteredAudios {
-    return allAudios.where((a) {
+    var list = allAudios.where((a) {
       if (searchQuery.isEmpty) return true;
       return (a.title ?? '').toLowerCase().contains(searchQuery.toLowerCase());
     }).toList();
+
+    list.sort((a, b) {
+      if (sortOption == MediaSortOption.name) {
+        final ta = (a.title ?? '').toLowerCase();
+        final tb = (b.title ?? '').toLowerCase();
+        return sortAscending ? ta.compareTo(tb) : tb.compareTo(ta);
+      }
+      final da = a.createDateSecond ?? 0;
+      final db = b.createDateSecond ?? 0;
+      return sortAscending ? da.compareTo(db) : db.compareTo(da);
+    });
+    return list;
   }
 
   void setSearchQuery(String query) {
@@ -292,8 +468,8 @@ class MediaProvider extends ChangeNotifier {
       final encoded =
           jsonEncode(recentlyWatched.map((e) => e.toJson()).toList());
       await prefs.setString(_recentVideosKey, encoded);
-    } catch (e) {
-      errorDetails = 'SAVE PROGRESS ERROR:\n$e';
+    } catch (e, st) {
+      errorDetails = 'SAVE PROGRESS ERROR:\n$e\n\n$st';
       notifyListeners();
     }
   }
@@ -307,8 +483,8 @@ class MediaProvider extends ChangeNotifier {
         recentlyWatched =
             decoded.map((e) => RecentVideoItem.fromJson(e)).toList();
       }
-    } catch (e) {
-      errorDetails = 'LOAD HISTORY ERROR:\n$e';
+    } catch (e, st) {
+      errorDetails = 'LOAD HISTORY ERROR:\n$e\n\n$st';
     }
   }
 

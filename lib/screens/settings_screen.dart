@@ -161,7 +161,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final uri = Uri.parse('https://alkawlani.com');
       final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
       if (!ok) {
-        globalCrashNotifier.value = 'URL LAUNCH ERROR: Could not open ${uri.toString()}';
+        globalCrashNotifier.value =
+            'URL LAUNCH ERROR: Could not open ${uri.toString()}';
       }
     } catch (e, st) {
       globalCrashNotifier.value = 'OPEN URL EXCEPTION:\n$e\n\n$st';
@@ -196,7 +197,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-                backgroundColor: AppThemeController.activeTheme.value.primaryColor),
+                backgroundColor:
+                    AppThemeController.activeTheme.value.primaryColor),
             onPressed: () async {
               if (controller.text.length == 4) {
                 await AppLockService.setPin(controller.text);

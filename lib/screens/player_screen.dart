@@ -1,4 +1,5 @@
 ﻿import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
@@ -7,6 +8,9 @@ import 'package:provider/provider.dart';
 import '../main.dart';
 import '../providers/media_provider.dart';
 import '../widgets/gesture_overlay.dart';
+import 'settings_screen.dart';
+
+enum PlayerRotationMode { autoRotate, landscape, portrait }
 
 class PlayerQueueItem {
   final String id;
@@ -40,13 +44,15 @@ class PlayerScreen extends StatefulWidget {
   State<PlayerScreen> createState() => _PlayerScreenState();
 }
 
-class _PlayerScreenState extends State<PlayerScreen> {
+class _PlayerScreenState extends State<PlayerScreen>
+    with SingleTickerProviderStateMixin {
   static const _pipChannel = MethodChannel('com.alkawlani.kawlani_player/pip');
   static const _bgAudioChannel =
       MethodChannel('com.alkawlani.kawlani_player/background_audio');
 
   late final Player _player;
   late final VideoController _controller;
+  late final AnimationController _discSpinController;
   MediaProvider? _mediaProvider;
 
   late List<PlayerQueueItem> _queue;
@@ -57,8 +63,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
   bool _isLooping = false;
   bool _autoContinueNext = true;
   bool _backgroundAudioActive = false;
+  bool _isMuted = false;
   double _playbackSpeed = 1.0;
-  double _volumeBoostPercent = 100.0; // 100% عادي حتى 130% (+30% صوت زائد)
+  double _volumeBoostPercent = 100.0;
+  double _preMuteVolume = 100.0;
+  PlayerRotationMode _rotationMode = PlayerRotationMode.autoRotate;
   String? _playerError;
   Timer? _hideTimer;
   Timer? _sleepTimer;
@@ -90,6 +99,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
   void initState() {
     super.initState();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+
+    _discSpinController = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 9),
+    );
 
     if (widget.playlist.isNotEmpty) {
       _queue = List<PlayerQueueItem>.from(widget.playlist);
@@ -113,6 +128,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
           enableHardwareAcceleration: true,
         ),
       );
+
+      _player.stream.playing.listen((playing) {
+        if (playing && _backgroundAudioActive) {
+          if (!_discSpinController.isAnimating) {
+            _discSpinController.repeat();
+          }
+        } else {
+          if (_discSpinController.isAnimating) {
+            _discSpinController.stop();
+          }
+        }
+      });
 
       _player.stream.error.listen((err) {
         if (mounted && err.isNotEmpty) {
@@ -141,9 +168,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Future<void> _loadCurrentMedia() async {
     try {
       _playerError = null;
+      await MediaProvider.registerAndStopPreviousPlayer(_player);
       await _player.open(Media(_currentPath));
       await _player.setRate(_playbackSpeed);
-      await _player.setVolume(_volumeBoostPercent);
+      await _player.setVolume(_isMuted ? 0.0 : _volumeBoostPercent);
       await _player.setPlaylistMode(
           _isLooping ? PlaylistMode.single : PlaylistMode.none);
 
@@ -188,6 +216,94 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (_showControls) _startHideTimer();
   }
 
+  Future<void> _togglePlayPauseInstant() async {
+    try {
+      final currentlyPlaying = _player.state.playing;
+      if (currentlyPlaying) {
+        await _player.pause();
+      } else {
+        await _player.play();
+      }
+      if (mounted) setState(() {});
+    } catch (e, st) {
+      if (mounted) {
+        setState(() => _playerError = 'PLAY/PAUSE ERROR:\n$e\n\n$st');
+      }
+    }
+  }
+
+  Future<void> _toggleMuteInstant() async {
+    try {
+      if (!_isMuted) {
+        _preMuteVolume = _volumeBoostPercent > 0 ? _volumeBoostPercent : 100.0;
+        await _player.setVolume(0.0);
+        if (mounted) setState(() => _isMuted = true);
+      } else {
+        final restore = _preMuteVolume > 0 ? _preMuteVolume : 100.0;
+        await _player.setVolume(restore);
+        if (mounted) {
+          setState(() {
+            _isMuted = false;
+            _volumeBoostPercent = restore;
+          });
+        }
+      }
+    } catch (e, st) {
+      if (mounted) {
+        setState(() => _playerError = 'MUTE ERROR:\n$e\n\n$st');
+      }
+    }
+  }
+
+  Future<void> _cycleRotationMode() async {
+    try {
+      final next = switch (_rotationMode) {
+        PlayerRotationMode.autoRotate => PlayerRotationMode.landscape,
+        PlayerRotationMode.landscape => PlayerRotationMode.portrait,
+        PlayerRotationMode.portrait => PlayerRotationMode.autoRotate,
+      };
+
+      switch (next) {
+        case PlayerRotationMode.autoRotate:
+          await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+          break;
+        case PlayerRotationMode.landscape:
+          await SystemChrome.setPreferredOrientations([
+            DeviceOrientation.landscapeLeft,
+            DeviceOrientation.landscapeRight,
+          ]);
+          break;
+        case PlayerRotationMode.portrait:
+          await SystemChrome.setPreferredOrientations([
+            DeviceOrientation.portraitUp,
+          ]);
+          break;
+      }
+
+      if (mounted) setState(() => _rotationMode = next);
+    } catch (e, st) {
+      if (mounted) {
+        setState(() => _playerError = 'ROTATION MODE ERROR:\n$e\n\n$st');
+      }
+    }
+  }
+
+  String _rotationLabel() {
+    return switch (_rotationMode) {
+      PlayerRotationMode.autoRotate => 'Auto',
+      PlayerRotationMode.landscape => 'Land',
+      PlayerRotationMode.portrait => 'Port',
+    };
+  }
+
+  IconData _rotationIcon() {
+    return switch (_rotationMode) {
+      PlayerRotationMode.autoRotate => Icons.screen_rotation_rounded,
+      PlayerRotationMode.landscape => Icons.stay_current_landscape_rounded,
+      PlayerRotationMode.portrait => Icons.stay_current_portrait_rounded,
+    };
+  }
+
   Future<void> _enterPipMode() async {
     try {
       await _pipChannel.invokeMethod('enterPip');
@@ -202,6 +318,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
     try {
       final nextState = !_backgroundAudioActive;
       setState(() => _backgroundAudioActive = nextState);
+
+      if (nextState && _player.state.playing) {
+        _discSpinController.repeat();
+      } else {
+        _discSpinController.stop();
+      }
+
       await _bgAudioChannel.invokeMethod(
         nextState ? 'startBackgroundAudio' : 'stopBackgroundAudio',
         {
@@ -211,17 +334,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
           'autoContinue': _autoContinueNext,
           'hasPrevious': _hasPrevious,
           'hasNext': _hasNext,
+          'isPlaying': _player.state.playing,
+          'accentColor':
+              AppThemeController.activeTheme.value.primaryColor.toARGB32(),
         },
       );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(nextState
-                ? 'Background audio enabled (Notification active)'
-                : 'Background audio mode stopped'),
-          ),
-        );
-      }
     } catch (e) {
       if (mounted) {
         setState(() => _playerError = 'BACKGROUND AUDIO ERROR:\n$e');
@@ -238,6 +355,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
         'hasPrevious': _hasPrevious,
         'hasNext': _hasNext,
         'isPlaying': _player.state.playing,
+        'accentColor':
+            AppThemeController.activeTheme.value.primaryColor.toARGB32(),
       });
     } catch (e) {
       if (mounted) {
@@ -273,9 +392,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _saveProgress();
     _hideTimer?.cancel();
     _sleepTimer?.cancel();
-    _player.dispose();
+    _discSpinController.dispose();
+    MediaProvider.releasePlayer(_player);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+    SystemChrome.setPreferredOrientations(DeviceOrientation.values);
     super.dispose();
   }
 
@@ -287,17 +407,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   void _showBoostSheet() {
+    final accent = AppThemeController.activeTheme.value.primaryColor;
     showModalBottomSheet(
       context: context,
-      backgroundColor: const Color(0xFF141917),
+      backgroundColor: AppThemeController.activeTheme.value.surfaceColor,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setModalState) {
-            final boostAmount = ((_volumeBoostPercent - 100.0).clamp(0.0, 30.0))
-                .round();
+            final boostAmount =
+                ((_volumeBoostPercent - 100.0).clamp(0.0, 30.0)).round();
+            final isOverNormal = _volumeBoostPercent > 100.0;
             return SafeArea(
               child: Padding(
                 padding: const EdgeInsets.all(20),
@@ -319,9 +441,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         Text(
                           boostAmount > 0
                               ? '+$boostAmount% Boost'
-                              : 'Normal (100%)',
-                          style: const TextStyle(
-                            color: Color(0xFF10B981),
+                              : '${_volumeBoostPercent.round()}%',
+                          style: TextStyle(
+                            color: isOverNormal ? Colors.redAccent : accent,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
@@ -332,11 +454,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       value: _volumeBoostPercent,
                       min: 0.0,
                       max: 130.0,
-                      activeColor: const Color(0xFF10B981),
+                      activeColor: isOverNormal ? Colors.redAccent : accent,
                       inactiveColor: Colors.white24,
                       onChanged: (val) async {
                         setModalState(() => _volumeBoostPercent = val);
-                        setState(() => _volumeBoostPercent = val);
+                        setState(() {
+                          _volumeBoostPercent = val;
+                          _isMuted = val <= 0.0;
+                        });
                         try {
                           await _player.setVolume(val);
                         } catch (e) {
@@ -353,20 +478,26 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         TextButton(
                           onPressed: () async {
                             setModalState(() => _volumeBoostPercent = 100.0);
-                            setState(() => _volumeBoostPercent = 100.0);
+                            setState(() {
+                              _volumeBoostPercent = 100.0;
+                              _isMuted = false;
+                            });
                             await _player.setVolume(100.0);
                           },
-                          child: const Text('Reset 100%',
+                          child: const Text('Normal 100%',
                               style: TextStyle(color: Colors.white70)),
                         ),
                         ElevatedButton(
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF10B981),
-                            foregroundColor: Colors.black,
+                            backgroundColor: Colors.redAccent,
+                            foregroundColor: Colors.white,
                           ),
                           onPressed: () async {
                             setModalState(() => _volumeBoostPercent = 130.0);
-                            setState(() => _volumeBoostPercent = 130.0);
+                            setState(() {
+                              _volumeBoostPercent = 130.0;
+                              _isMuted = false;
+                            });
                             await _player.setVolume(130.0);
                           },
                           child: const Text('Max +30% Boost'),
@@ -384,9 +515,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   void _showOptionsSheet() {
+    final accent = AppThemeController.activeTheme.value.primaryColor;
     showModalBottomSheet(
       context: context,
-      backgroundColor: const Color(0xFF141917),
+      backgroundColor: AppThemeController.activeTheme.value.surfaceColor,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
@@ -412,22 +544,24 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   mainAxisSpacing: 16,
                   crossAxisSpacing: 12,
                   children: [
-                    _optionButton(Icons.volume_up_rounded, '+30% Boost', () {
+                    _optionButton(Icons.volume_up_rounded, '+30% Boost', accent,
+                        () {
                       Navigator.pop(ctx);
                       _showBoostSheet();
                     }),
-                    _optionButton(Icons.headphones_rounded, 'Bg Audio', () {
+                    _optionButton(Icons.headphones_rounded, 'Bg Audio', accent,
+                        () {
                       Navigator.pop(ctx);
                       _toggleBackgroundAudioMode();
                     }),
                     _optionButton(
                         Icons.picture_in_picture_alt_rounded, 'Pop-up Play',
-                        () {
+                        accent, () {
                       Navigator.pop(ctx);
                       _enterPipMode();
                     }),
                     _optionButton(Icons.speed_rounded, 'Speed ${_playbackSpeed}x',
-                        () {
+                        accent, () {
                       Navigator.pop(ctx);
                       _cycleSpeed();
                     }),
@@ -435,7 +569,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         _isLooping
                             ? Icons.repeat_one_rounded
                             : Icons.repeat_rounded,
-                        _isLooping ? 'Loop On' : 'Loop Off', () {
+                        _isLooping ? 'Loop On' : 'Loop Off', accent, () {
                       setState(() => _isLooping = !_isLooping);
                       _player.setPlaylistMode(
                           _isLooping ? PlaylistMode.single : PlaylistMode.none);
@@ -445,24 +579,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     _optionButton(
                         Icons.playlist_play_rounded,
                         _autoContinueNext ? 'Auto Next On' : 'Auto Next Off',
-                        () {
+                        accent, () {
                       setState(() => _autoContinueNext = !_autoContinueNext);
                       _syncBackgroundNotification();
                       Navigator.pop(ctx);
                     }),
-                    _optionButton(Icons.screen_rotation_rounded, 'Rotate', () {
+                    _optionButton(
+                        _rotationIcon(), _rotationLabel(), accent, () {
                       Navigator.pop(ctx);
-                      final isLandscape = MediaQuery.of(context).orientation ==
-                          Orientation.landscape;
-                      SystemChrome.setPreferredOrientations(isLandscape
-                          ? [DeviceOrientation.portraitUp]
-                          : [
-                              DeviceOrientation.landscapeLeft,
-                              DeviceOrientation.landscapeRight
-                            ]);
+                      _cycleRotationMode();
                     }),
                     _optionButton(Icons.lock_outline_rounded, 'Lock Screen',
-                        () {
+                        accent, () {
                       Navigator.pop(ctx);
                       setState(() => _isScreenLocked = true);
                     }),
@@ -476,7 +604,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
   }
 
-  Widget _optionButton(IconData icon, String label, VoidCallback onTap) {
+  Widget _optionButton(
+      IconData icon, String label, Color accent, VoidCallback onTap) {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
@@ -488,9 +617,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               border: Border.all(color: Colors.white24),
-              color: const Color(0xFF1B2220),
+              color: Colors.black26,
             ),
-            child: Icon(icon, color: const Color(0xFF10B981), size: 22),
+            child: Icon(icon, color: accent, size: 22),
           ),
           const SizedBox(height: 6),
           Text(
@@ -512,8 +641,103 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _player.setRate(_playbackSpeed);
   }
 
+  Widget _buildRotatingMusicDisc(Color accent) {
+    const label = 'MOHAMMED ALKAWLANI';
+    final chars = label.split('');
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          width: 220,
+          height: 220,
+          child: AnimatedBuilder(
+            animation: _discSpinController,
+            builder: (context, _) {
+              return Transform.rotate(
+                angle: _discSpinController.value * 2 * math.pi,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Container(
+                      width: 210,
+                      height: 210,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: RadialGradient(
+                          colors: [
+                            const Color(0xFF1F2925),
+                            const Color(0xFF0B0E0D),
+                            accent.withValues(alpha: 0.25),
+                          ],
+                        ),
+                        border: Border.all(color: accent, width: 2.5),
+                      ),
+                    ),
+                    // توزيع حروف MOHAMMED ALKAWLANI بزوايا دائرية حول القرص
+                    for (int i = 0; i < chars.length; i++) ...[
+                      Builder(
+                        builder: (_) {
+                          final angle =
+                              (i / chars.length) * 2 * math.pi - (math.pi / 2);
+                          const radius = 82.0;
+                          final dx = radius * math.cos(angle);
+                          final dy = radius * math.sin(angle);
+                          return Transform.translate(
+                            offset: Offset(dx, dy),
+                            child: Transform.rotate(
+                              angle: angle + (math.pi / 2),
+                              child: Text(
+                                chars[i],
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                    Container(
+                      width: 72,
+                      height: 72,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: accent.withValues(alpha: 0.2),
+                        border: Border.all(color: accent),
+                      ),
+                      child: Icon(Icons.music_note_rounded,
+                          color: accent, size: 32),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 16),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Text(
+            _currentTitle,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.bold,
+              fontSize: 15,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final accent = AppThemeController.activeTheme.value.primaryColor;
     final boostExtra =
         ((_volumeBoostPercent - 100.0).clamp(0.0, 30.0)).round();
 
@@ -527,50 +751,57 @@ class _PlayerScreenState extends State<PlayerScreen> {
           final targetSpeed = isHolding2x ? 2.0 : _playbackSpeed;
           _player.setRate(targetSpeed);
         },
+        onVolumeBoostChanged: (vol) {
+          setState(() {
+            _volumeBoostPercent = vol;
+            _isMuted = vol <= 0.0;
+          });
+        },
         child: Stack(
           children: [
             Center(
               child: _backgroundAudioActive
-                  ? Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(24),
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: const Color(0xFF10B981)
-                                .withValues(alpha: 0.15),
-                            border: Border.all(color: const Color(0xFF10B981)),
-                          ),
-                          child: const Icon(Icons.headphones_rounded,
-                              color: Color(0xFF10B981), size: 56),
-                        ),
-                        const SizedBox(height: 16),
-                        const Text(
-                          'Background Audio Mode',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 16,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 24),
-                          child: Text(
-                            _currentTitle,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                                color: Colors.white70, fontSize: 13),
-                          ),
-                        ),
-                      ],
-                    )
+                  ? _buildRotatingMusicDisc(accent)
                   : Video(
                       controller: _controller,
                       controls: NoVideoControls,
                     ),
             ),
+            // زر الدوران السريع في حافة الشاشة الجانبية
+            if (!_isScreenLocked && _showControls)
+              Positioned(
+                right: 10,
+                top: 0,
+                bottom: 0,
+                child: Center(
+                  child: Material(
+                    color: Colors.black54,
+                    shape: const CircleBorder(),
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: _cycleRotationMode,
+                      child: Padding(
+                        padding: const EdgeInsets.all(10),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(_rotationIcon(), color: accent, size: 22),
+                            const SizedBox(height: 2),
+                            Text(
+                              _rotationLabel(),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             if (_playerError != null)
               Center(
                 child: Container(
@@ -613,8 +844,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 left: 24,
                 child: IconButton.filled(
                   style: IconButton.styleFrom(
-                      backgroundColor: Colors.black54,
-                      foregroundColor: const Color(0xFF10B981)),
+                      backgroundColor: Colors.black54, foregroundColor: accent),
                   onPressed: () => setState(() => _isScreenLocked = false),
                   icon: const Icon(Icons.lock_open_rounded),
                 ),
@@ -653,22 +883,30 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         ),
                       ),
                       IconButton(
+                        tooltip: 'Mute / Unmute',
+                        icon: Icon(
+                          _isMuted
+                              ? Icons.volume_off_rounded
+                              : Icons.volume_up_rounded,
+                          color: _isMuted
+                              ? Colors.redAccent
+                              : (boostExtra > 0 ? Colors.amber : Colors.white),
+                        ),
+                        onPressed: _toggleMuteInstant,
+                      ),
+                      IconButton(
                         tooltip: 'Background Audio',
                         icon: Icon(
                           Icons.headphones_rounded,
-                          color: _backgroundAudioActive
-                              ? const Color(0xFF10B981)
-                              : Colors.white,
+                          color: _backgroundAudioActive ? accent : Colors.white,
                         ),
                         onPressed: _toggleBackgroundAudioMode,
                       ),
                       IconButton(
                         tooltip: '+30% Volume Boost',
                         icon: Icon(
-                          Icons.volume_up_rounded,
-                          color: boostExtra > 0
-                              ? const Color(0xFFEAB308)
-                              : Colors.white,
+                          Icons.graphic_eq_rounded,
+                          color: boostExtra > 0 ? Colors.redAccent : accent,
                         ),
                         onPressed: _showBoostSheet,
                       ),
@@ -698,7 +936,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   child: StreamBuilder<Duration>(
                     stream: _player.stream.position,
                     builder: (context, snapshot) {
-                      final pos = snapshot.data ?? Duration.zero;
+                      final pos = snapshot.data ?? _player.state.position;
                       final dur = _player.state.duration;
                       final maxMs = dur.inMilliseconds > 0
                           ? dur.inMilliseconds.toDouble()
@@ -718,7 +956,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                 child: Slider(
                                   value: valMs,
                                   max: maxMs,
-                                  activeColor: const Color(0xFF10B981),
+                                  activeColor: accent,
                                   inactiveColor: Colors.white24,
                                   onChanged: (v) {
                                     _player.seek(
@@ -755,18 +993,20 @@ class _PlayerScreenState extends State<PlayerScreen> {
                               ),
                               StreamBuilder<bool>(
                                 stream: _player.stream.playing,
+                                initialData: _player.state.playing,
                                 builder: (context, playingSnap) {
-                                  final isPlaying = playingSnap.data ?? false;
+                                  final isPlaying = playingSnap.data ??
+                                      _player.state.playing;
                                   return IconButton.filled(
                                     style: IconButton.styleFrom(
-                                      backgroundColor: const Color(0xFF10B981),
+                                      backgroundColor: accent,
                                       foregroundColor: Colors.black,
                                     ),
                                     iconSize: 34,
                                     icon: Icon(isPlaying
                                         ? Icons.pause_rounded
                                         : Icons.play_arrow_rounded),
-                                    onPressed: _player.playOrPause,
+                                    onPressed: _togglePlayPauseInstant,
                                   );
                                 },
                               ),
