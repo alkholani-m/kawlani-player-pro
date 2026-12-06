@@ -17,13 +17,16 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
 import android.util.Rational
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 class MainActivity : FlutterActivity() {
     private val bgAudioChannelName = "com.alkawlani.kawlani_player/background_audio"
     private val pipChannelName = "com.alkawlani.kawlani_player/pip"
+    private val shareChannelName = "com.alkawlani.kawlani_player/share"
     private val channelId = "kawlani_bg_audio_channel"
     private val notificationId = 7071
 
@@ -49,15 +52,21 @@ class MainActivity : FlutterActivity() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 ACTION_PREV -> {
-                    methodChannel?.invokeMethod("onNotificationPrevious", null)
+                    runOnUiThread {
+                        methodChannel?.invokeMethod("onNotificationPrevious", null)
+                    }
                 }
                 ACTION_TOGGLE_PLAY -> {
                     isPlaying = !isPlaying
-                    methodChannel?.invokeMethod("onNotificationTogglePlay", isPlaying)
+                    runOnUiThread {
+                        methodChannel?.invokeMethod("onNotificationTogglePlay", isPlaying)
+                    }
                     showMediaNotification()
                 }
                 ACTION_NEXT -> {
-                    methodChannel?.invokeMethod("onNotificationNext", null)
+                    runOnUiThread {
+                        methodChannel?.invokeMethod("onNotificationNext", null)
+                    }
                 }
                 ACTION_CYCLE_MODE -> {
                     if (!isLooping && autoContinue) {
@@ -70,15 +79,19 @@ class MainActivity : FlutterActivity() {
                         isLooping = false
                         autoContinue = true
                     }
-                    methodChannel?.invokeMethod(
-                        "onNotificationModeChanged",
-                        mapOf("loop" to isLooping, "autoContinue" to autoContinue)
-                    )
+                    runOnUiThread {
+                        methodChannel?.invokeMethod(
+                            "onNotificationModeChanged",
+                            mapOf("loop" to isLooping, "autoContinue" to autoContinue)
+                        )
+                    }
                     showMediaNotification()
                 }
                 ACTION_CLOSE -> {
                     isPlaying = false
-                    methodChannel?.invokeMethod("onNotificationClose", null)
+                    runOnUiThread {
+                        methodChannel?.invokeMethod("onNotificationClose", null)
+                    }
                     cancelMediaNotification()
                 }
             }
@@ -90,6 +103,43 @@ class MainActivity : FlutterActivity() {
         createNotificationChannel()
         initMediaSession()
         registerMediaReceiver()
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, shareChannelName)
+            .setMethodCallHandler { call, result ->
+                if (call.method == "shareFile") {
+                    try {
+                        val args = call.arguments as? Map<*, *>
+                        val path = args?.get("path") as? String
+                        val title = (args?.get("title") as? String) ?: "Share Media"
+                        if (path.isNullOrEmpty()) {
+                            result.error("SHARE_INVALID_PATH", "Empty file path", null)
+                            return@setMethodCallHandler
+                        }
+                        val file = File(path)
+                        if (!file.exists()) {
+                            result.error("SHARE_NOT_FOUND", "File does not exist", null)
+                            return@setMethodCallHandler
+                        }
+                        val uri = FileProvider.getUriForFile(
+                            this,
+                            "$packageName.fileprovider",
+                            file
+                        )
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "*/*"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(Intent.EXTRA_SUBJECT, title)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        startActivity(Intent.createChooser(shareIntent, title))
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("SHARE_ERROR", e.message, null)
+                    }
+                } else {
+                    result.notImplemented()
+                }
+            }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, pipChannelName)
             .setMethodCallHandler { call, result ->
@@ -155,22 +205,30 @@ class MainActivity : FlutterActivity() {
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() {
                     isPlaying = true
-                    methodChannel?.invokeMethod("onNotificationTogglePlay", true)
+                    runOnUiThread {
+                        methodChannel?.invokeMethod("onNotificationTogglePlay", true)
+                    }
                     showMediaNotification()
                 }
 
                 override fun onPause() {
                     isPlaying = false
-                    methodChannel?.invokeMethod("onNotificationTogglePlay", false)
+                    runOnUiThread {
+                        methodChannel?.invokeMethod("onNotificationTogglePlay", false)
+                    }
                     showMediaNotification()
                 }
 
                 override fun onSkipToNext() {
-                    methodChannel?.invokeMethod("onNotificationNext", null)
+                    runOnUiThread {
+                        methodChannel?.invokeMethod("onNotificationNext", null)
+                    }
                 }
 
                 override fun onSkipToPrevious() {
-                    methodChannel?.invokeMethod("onNotificationPrevious", null)
+                    runOnUiThread {
+                        methodChannel?.invokeMethod("onNotificationPrevious", null)
+                    }
                 }
             })
         }
@@ -240,7 +298,7 @@ class MainActivity : FlutterActivity() {
             addAction(ACTION_CLOSE)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(mediaActionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            registerReceiver(mediaActionReceiver, filter, Context.RECEIVER_EXPORTED)
         } else {
             @Suppress("UnspecifiedRegisterReceiverFlag")
             registerReceiver(mediaActionReceiver, filter)
@@ -303,7 +361,7 @@ class MainActivity : FlutterActivity() {
         }
 
         builder
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(currentTitle)
             .setContentText("KAWLANI Player")
             .setContentIntent(contentPending)

@@ -34,10 +34,11 @@ void main() async {
 
   await AppThemeController.loadSavedTheme();
 
+  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
     statusBarIconBrightness: Brightness.light,
-    systemNavigationBarColor: Color(0xFF0E1211),
+    systemNavigationBarColor: Colors.transparent,
     systemNavigationBarIconBrightness: Brightness.light,
   ));
 
@@ -54,7 +55,7 @@ void main() async {
   runApp(
     MultiProvider(
       providers: [
-        ChangeNotifierProvider(create: (_) => MediaProvider()..init()),
+        ChangeNotifierProvider(create: (_) => MediaProvider()),
       ],
       child: KawlaniPlayerApp(initialLocked: isLocked),
     ),
@@ -70,72 +71,99 @@ class KawlaniPlayerApp extends StatelessWidget {
     return ValueListenableBuilder<AppThemePreset>(
       valueListenable: AppThemeController.activeTheme,
       builder: (context, activeTheme, _) {
-        return MaterialApp(
-          title: 'KAWLANI Player',
-          debugShowCheckedModeBanner: false,
-          theme: ThemeData(
-            brightness: Brightness.dark,
-            scaffoldBackgroundColor: activeTheme.backgroundColor,
-            primaryColor: activeTheme.primaryColor,
-            colorScheme: ColorScheme.dark(
-              primary: activeTheme.primaryColor,
-              secondary: activeTheme.primaryColor,
-              surface: activeTheme.surfaceColor,
-            ),
-            appBarTheme: AppBarTheme(
-              backgroundColor: activeTheme.backgroundColor,
-              elevation: 0,
-              centerTitle: false,
-              titleTextStyle: const TextStyle(
-                color: Colors.white,
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 0.5,
-              ),
-            ),
-            useMaterial3: true,
-          ),
-          builder: (context, child) {
-            return ValueListenableBuilder<String?>(
-              valueListenable: globalCrashNotifier,
-              builder: (context, crashError, _) {
-                if (crashError != null) {
-                  return Scaffold(
-                    backgroundColor: const Color(0xFF1A0B0B),
-                    appBar: AppBar(
-                      backgroundColor: Colors.red.shade900,
-                      title: const Text('Application Error Detected'),
-                      actions: [
-                        IconButton(
-                          icon: const Icon(Icons.copy_rounded),
-                          onPressed: () {
-                            Clipboard.setData(ClipboardData(text: crashError));
-                          },
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.close_rounded),
-                          onPressed: () => globalCrashNotifier.value = null,
-                        ),
-                      ],
-                    ),
-                    body: SingleChildScrollView(
-                      padding: const EdgeInsets.all(16),
-                      child: SelectableText(
-                        crashError,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontFamily: 'monospace',
-                          fontSize: 12,
-                        ),
+        return ValueListenableBuilder<bool>(
+          valueListenable: AppThemeController.isDarkMode,
+          builder: (context, dark, _) {
+            final bg = AppThemeController.effectiveBackground;
+            final surface = AppThemeController.effectiveSurface;
+            final textColor = AppThemeController.effectiveText;
+
+            SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle(
+              statusBarColor: Colors.transparent,
+              statusBarIconBrightness:
+                  dark ? Brightness.light : Brightness.dark,
+              systemNavigationBarColor: Colors.transparent,
+              systemNavigationBarIconBrightness:
+                  dark ? Brightness.light : Brightness.dark,
+            ));
+
+            return MaterialApp(
+              title: 'KAWLANI Player',
+              debugShowCheckedModeBanner: false,
+              theme: ThemeData(
+                brightness: dark ? Brightness.dark : Brightness.light,
+                scaffoldBackgroundColor: bg,
+                primaryColor: activeTheme.primaryColor,
+                colorScheme: dark
+                    ? ColorScheme.dark(
+                        primary: activeTheme.primaryColor,
+                        secondary: activeTheme.primaryColor,
+                        surface: surface,
+                      )
+                    : ColorScheme.light(
+                        primary: activeTheme.primaryColor,
+                        secondary: activeTheme.primaryColor,
+                        surface: surface,
                       ),
-                    ),
-                  );
-                }
-                return child ?? const SizedBox.shrink();
+                appBarTheme: AppBarTheme(
+                  backgroundColor: bg,
+                  foregroundColor: textColor,
+                  elevation: 0,
+                  centerTitle: false,
+                  titleTextStyle: TextStyle(
+                    color: textColor,
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+                useMaterial3: true,
+              ),
+              builder: (context, child) {
+                return ValueListenableBuilder<String?>(
+                  valueListenable: globalCrashNotifier,
+                  builder: (context, crashError, _) {
+                    if (crashError != null) {
+                      return Scaffold(
+                        backgroundColor: const Color(0xFF1A0B0B),
+                        appBar: AppBar(
+                          backgroundColor: Colors.red.shade900,
+                          title: const Text('Application Error Detected'),
+                          actions: [
+                            IconButton(
+                              icon: const Icon(Icons.copy_rounded),
+                              onPressed: () {
+                                Clipboard.setData(
+                                    ClipboardData(text: crashError));
+                              },
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.close_rounded),
+                              onPressed: () =>
+                                  globalCrashNotifier.value = null,
+                            ),
+                          ],
+                        ),
+                        body: SingleChildScrollView(
+                          padding: const EdgeInsets.all(16),
+                          child: SelectableText(
+                            crashError,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontFamily: 'monospace',
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      );
+                    }
+                    return child ?? const SizedBox.shrink();
+                  },
+                );
               },
+              home: KawlaniSplashScreen(initialLocked: initialLocked),
             );
           },
-          home: KawlaniSplashScreen(initialLocked: initialLocked),
         );
       },
     );
@@ -153,6 +181,7 @@ class KawlaniSplashScreen extends StatefulWidget {
 class _KawlaniSplashScreenState extends State<KawlaniSplashScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _spinController;
+  bool _navigated = false;
 
   @override
   void initState() {
@@ -162,16 +191,28 @@ class _KawlaniSplashScreenState extends State<KawlaniSplashScreen>
       duration: const Duration(milliseconds: 1600),
     )..repeat();
 
-    Future<void>.delayed(const Duration(milliseconds: 1800), () {
-      if (!mounted) return;
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(
-          builder: (_) =>
-              widget.initialLocked ? const LockScreen() : const HomeScreen(),
-        ),
-      );
-    });
+    _bootstrapAndEnter();
+  }
+
+  Future<void> _bootstrapAndEnter() async {
+    final provider = context.read<MediaProvider>();
+    await Future.any([
+      Future.wait([
+        provider.init(),
+        Future<void>.delayed(const Duration(milliseconds: 1200)),
+      ]),
+      Future<void>.delayed(const Duration(milliseconds: 3500)),
+    ]);
+
+    if (!mounted || _navigated) return;
+    _navigated = true;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(
+        builder: (_) =>
+            widget.initialLocked ? const LockScreen() : const HomeScreen(),
+      ),
+    );
   }
 
   @override
@@ -184,9 +225,13 @@ class _KawlaniSplashScreenState extends State<KawlaniSplashScreen>
   Widget build(BuildContext context) {
     final theme = AppThemeController.activeTheme.value;
     final accent = theme.primaryColor;
+    final bg = AppThemeController.effectiveBackground;
+    final surface = AppThemeController.effectiveSurface;
+    final textColor = AppThemeController.effectiveText;
+    final statusText = context.watch<MediaProvider>().diagnosticLog;
 
     return Scaffold(
-      backgroundColor: theme.backgroundColor,
+      backgroundColor: bg,
       body: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -225,7 +270,7 @@ class _KawlaniSplashScreenState extends State<KawlaniSplashScreen>
                     height: 114,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: theme.surfaceColor,
+                      color: surface,
                     ),
                     child: ClipOval(
                       child: Padding(
@@ -246,33 +291,32 @@ class _KawlaniSplashScreenState extends State<KawlaniSplashScreen>
               ),
             ),
             const SizedBox(height: 22),
-            const Text(
+            Text(
               'KAWLANI PLAYER',
               style: TextStyle(
-                color: Colors.white,
+                color: textColor,
                 fontSize: 22,
                 fontWeight: FontWeight.w900,
                 letterSpacing: 2.2,
               ),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
             Text(
-              'Ultra HD Media Engine • By Mohammed Alkawlani',
+              statusText,
               style: TextStyle(
-                color: accent.withValues(alpha: 0.9),
+                color: accent.withValues(alpha: 0.95),
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
-                letterSpacing: 0.6,
               ),
             ),
-            const SizedBox(height: 26),
+            const SizedBox(height: 24),
             SizedBox(
-              width: 140,
+              width: 150,
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(6),
                 child: LinearProgressIndicator(
                   minHeight: 3,
-                  backgroundColor: Colors.white12,
+                  backgroundColor: Colors.grey.withValues(alpha: 0.2),
                   valueColor: AlwaysStoppedAnimation<Color>(accent),
                 ),
               ),

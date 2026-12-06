@@ -1,4 +1,5 @@
-﻿import 'dart:convert';
+﻿import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
@@ -8,6 +9,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../main.dart';
 
 enum MediaSortOption { date, name, size }
+
+enum FolderCategory {
+  sdCard,
+  downloads,
+  camera,
+  whatsapp,
+  telegram,
+  screenshots,
+  movies,
+  standard,
+}
 
 class RecentVideoItem {
   final String id;
@@ -92,11 +104,14 @@ class MediaProvider extends ChangeNotifier {
   bool isLoading = true;
   bool permissionDenied = false;
   String? errorDetails;
-  String diagnosticLog = 'Initializing...';
+  String diagnosticLog = 'جاري تهيئة المشغل...';
 
   List<AssetPathEntity> videoFolders = [];
   Map<String, int> folderCounts = {};
   Map<String, bool> folderHasNewVideos = {};
+  Map<String, String> folderSubtitles = {};
+  Map<String, FolderCategory> folderCategories = {};
+
   List<AssetEntity> allVideos = [];
   List<AssetEntity> allAudios = [];
   List<RecentVideoItem> recentlyWatched = [];
@@ -110,6 +125,9 @@ class MediaProvider extends ChangeNotifier {
   bool isGridView = false;
   MediaSortOption sortOption = MediaSortOption.date;
   bool sortAscending = false;
+
+  Timer? _realtimeDebounce;
+  bool _observerAttached = false;
 
   FilterOptionGroup _buildFilterOption() {
     return FilterOptionGroup(
@@ -126,7 +144,28 @@ class MediaProvider extends ChangeNotifier {
     await _loadSortPrefs();
     await _loadSeenVideos();
     await _loadRecentHistory();
-    await loadMedia();
+    await loadMedia(silent: false);
+    _attachRealtimeMediaWatcher();
+  }
+
+  void _attachRealtimeMediaWatcher() {
+    if (_observerAttached) return;
+    _observerAttached = true;
+    try {
+      PhotoManager.addChangeCallback((_) {
+        _realtimeDebounce?.cancel();
+        _realtimeDebounce = Timer(const Duration(seconds: 2), () {
+          loadMedia(silent: true);
+        });
+      });
+      PhotoManager.startChangeNotify();
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    _realtimeDebounce?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadSortPrefs() async {
@@ -193,22 +232,6 @@ class MediaProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> markFolderVideosAsSeen(
-    String folderId,
-    List<String> videoIds,
-  ) async {
-    seenVideoIds.addAll(videoIds.where((id) => id.isNotEmpty));
-    folderHasNewVideos[folderId] = false;
-    notifyListeners();
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList(_seenVideoIdsKey, seenVideoIds.toList());
-    } catch (e, st) {
-      errorDetails = 'SAVE FOLDER SEEN ERROR:\n$e\n\n$st';
-      notifyListeners();
-    }
-  }
-
   Future<Uint8List?> getThumbnailForEntity(AssetEntity entity) async {
     final cached = thumbnailCache[entity.id];
     if (cached != null) return cached;
@@ -226,46 +249,71 @@ class MediaProvider extends ChangeNotifier {
         return bytes;
       }
       return null;
-    } catch (e) {
-      errorDetails = 'THUMBNAIL ERROR (${entity.title ?? entity.id}):\n$e';
+    } catch (_) {
       return null;
     } finally {
       _loadingThumbnails.remove(entity.id);
     }
   }
 
-  Future<int> getAssetSizeBytes(AssetEntity entity) async {
-    final cached = assetFileSizes[entity.id];
-    if (cached != null) return cached;
-    try {
-      final file = await entity.file;
-      if (file != null && await file.exists()) {
-        final len = await file.length();
-        assetFileSizes[entity.id] = len;
-        return len;
-      }
-    } catch (e) {
-      errorDetails = 'FILE SIZE ERROR (${entity.title ?? entity.id}):\n$e';
+  ({String subtitle, FolderCategory category}) _classifyFolder(
+    AssetPathEntity path,
+    String? samplePath,
+  ) {
+    final nameLower = path.name.toLowerCase();
+    final fullLower = (samplePath ?? '').toLowerCase();
+
+    final isExternalSd = fullLower.contains('/storage/') &&
+        !fullLower.contains('/storage/emulated/0');
+
+    String locationHint = isExternalSd ? 'الذاكرة الخارجية SD' : 'ذاكرة الهاتف';
+    if (fullLower.contains('/android/media/')) {
+      locationHint = '$locationHint • Android/media';
+    } else if (fullLower.contains('/dcim/')) {
+      locationHint = '$locationHint • DCIM';
+    } else if (fullLower.contains('/movies/')) {
+      locationHint = '$locationHint • Movies';
     }
-    return 0;
+
+    if (isExternalSd) {
+      return (subtitle: locationHint, category: FolderCategory.sdCard);
+    }
+    if (nameLower.contains('download') || fullLower.contains('/download/')) {
+      return (subtitle: locationHint, category: FolderCategory.downloads);
+    }
+    if (nameLower.contains('camera') || fullLower.contains('/dcim/camera')) {
+      return (subtitle: locationHint, category: FolderCategory.camera);
+    }
+    if (nameLower.contains('whatsapp')) {
+      return (subtitle: locationHint, category: FolderCategory.whatsapp);
+    }
+    if (nameLower.contains('telegram')) {
+      return (subtitle: locationHint, category: FolderCategory.telegram);
+    }
+    if (nameLower.contains('screenshot')) {
+      return (subtitle: locationHint, category: FolderCategory.screenshots);
+    }
+    if (nameLower.contains('movie') || nameLower.contains('snaptube')) {
+      return (subtitle: locationHint, category: FolderCategory.movies);
+    }
+    return (subtitle: locationHint, category: FolderCategory.standard);
   }
 
-  Future<void> loadMedia() async {
-    isLoading = true;
-    errorDetails = null;
-    diagnosticLog = 'Step 1: Requesting Android storage/media permissions...';
-    notifyListeners();
+  Future<void> loadMedia({bool silent = false}) async {
+    if (!silent) {
+      isLoading = true;
+      errorDetails = null;
+      diagnosticLog = 'جاري التحقق من أذونات التخزين...';
+      notifyListeners();
+    }
 
     try {
-      final statuses = await [
+      await [
         Permission.videos,
         Permission.audio,
         Permission.storage,
+        Permission.notification,
       ].request();
-
-      diagnosticLog =
-          'Step 2: Permission results -> videos=${statuses[Permission.videos]}, audio=${statuses[Permission.audio]}, storage=${statuses[Permission.storage]}';
-      notifyListeners();
 
       final PermissionState ps = await PhotoManager.requestPermissionExtend(
         requestOption: const PermissionRequestOption(
@@ -279,13 +327,15 @@ class MediaProvider extends ChangeNotifier {
       if (!ps.isAuth && !ps.hasAccess) {
         permissionDenied = true;
         errorDetails =
-            'STORAGE PERMISSION DENIED\n\nPhotoManager state: $ps\nPermissionHandler: $statuses\n\nPlease grant Media/Storage access in Android App Settings.';
+            'STORAGE PERMISSION DENIED\n\nPlease grant Media/Storage access in Android App Settings.';
         return;
       }
 
       permissionDenied = false;
-      diagnosticLog = 'Step 3: Scanning video folders via MediaStore...';
-      notifyListeners();
+      if (!silent) {
+        diagnosticLog = 'جاري مسح المجلدات والفيديوهات...';
+        notifyListeners();
+      }
 
       final filterOption = _buildFilterOption();
 
@@ -298,6 +348,8 @@ class MediaProvider extends ChangeNotifier {
       final List<AssetPathEntity> cleanFolders = [];
       final Map<String, int> counts = {};
       final Map<String, bool> newFlags = {};
+      final Map<String, String> subtitles = {};
+      final Map<String, FolderCategory> categories = {};
       List<AssetEntity> collectedVideos = [];
 
       final bool isFirstScanEver = seenVideoIds.isEmpty;
@@ -307,12 +359,26 @@ class MediaProvider extends ChangeNotifier {
           final count = await path.assetCountAsync;
           if (count > 0) {
             if (path.isAll) {
-              collectedVideos = await path.getAssetListPaged(page: 0, size: 500);
+              collectedVideos =
+                  await path.getAssetListPaged(page: 0, size: count);
             } else {
               cleanFolders.add(path);
               counts[path.id] = count;
               final sampleAssets =
-                  await path.getAssetListPaged(page: 0, size: 30);
+                  await path.getAssetListPaged(page: 0, size: 25);
+
+              String? sampleFilePath;
+              if (sampleAssets.isNotEmpty) {
+                try {
+                  final f = await sampleAssets.first.file;
+                  sampleFilePath = f?.path;
+                } catch (_) {}
+              }
+
+              final info = _classifyFolder(path, sampleFilePath);
+              subtitles[path.id] = info.subtitle;
+              categories[path.id] = info.category;
+
               if (isFirstScanEver) {
                 for (final a in sampleAssets) {
                   seenVideoIds.add(a.id);
@@ -324,9 +390,7 @@ class MediaProvider extends ChangeNotifier {
               }
             }
           }
-        } catch (folderErr) {
-          errorDetails = 'FOLDER QUERY ERROR (${path.name}):\n$folderErr';
-        }
+        } catch (_) {}
       }
 
       if (isFirstScanEver) {
@@ -341,14 +405,14 @@ class MediaProvider extends ChangeNotifier {
       videoFolders = cleanFolders;
       folderCounts = counts;
       folderHasNewVideos = newFlags;
+      folderSubtitles = subtitles;
+      folderCategories = categories;
 
-      for (final vid in allVideos.take(24)) {
+      // تحميل أول 12 صورة مصغرة فقط أثناء البداية والبقية تدريجياً عند التمرير
+      for (final vid in allVideos.take(12)) {
         // ignore: unawaited_futures
         getThumbnailForEntity(vid);
       }
-
-      diagnosticLog = 'Step 4: Scanning audio tracks...';
-      notifyListeners();
 
       final audioPaths = await PhotoManager.getAssetPathList(
         type: RequestType.audio,
@@ -356,15 +420,19 @@ class MediaProvider extends ChangeNotifier {
         filterOption: filterOption,
       );
       if (audioPaths.isNotEmpty) {
-        allAudios =
-            await audioPaths.first.getAssetListPaged(page: 0, size: 500);
+        final audioCount = await audioPaths.first.assetCountAsync;
+        allAudios = await audioPaths.first.getAssetListPaged(
+          page: 0,
+          size: audioCount > 0 ? audioCount : 300,
+        );
       }
 
       diagnosticLog =
-          'Completed: ${videoFolders.length} folders, ${allVideos.length} videos, ${allAudios.length} audios.';
+          'تم تحميل ${videoFolders.length} مجلد و ${allVideos.length} فيديو';
     } catch (e, stack) {
-      errorDetails =
-          'MEDIA SCAN EXCEPTION:\n$e\n\nLAST STEP:\n$diagnosticLog\n\nSTACK TRACE:\n$stack';
+      if (!silent) {
+        errorDetails = 'MEDIA SCAN EXCEPTION:\n$e\n\nSTACK TRACE:\n$stack';
+      }
     } finally {
       isLoading = false;
       notifyListeners();
@@ -450,11 +518,6 @@ class MediaProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void toggleSort() {
-    sortAscending = !sortAscending;
-    notifyListeners();
-  }
-
   Future<void> saveWatchProgress(RecentVideoItem item) async {
     recentlyWatched.removeWhere((e) => e.path == item.path);
     recentlyWatched.insert(0, item);
@@ -468,10 +531,7 @@ class MediaProvider extends ChangeNotifier {
       final encoded =
           jsonEncode(recentlyWatched.map((e) => e.toJson()).toList());
       await prefs.setString(_recentVideosKey, encoded);
-    } catch (e, st) {
-      errorDetails = 'SAVE PROGRESS ERROR:\n$e\n\n$st';
-      notifyListeners();
-    }
+    } catch (_) {}
   }
 
   Future<void> _loadRecentHistory() async {
@@ -483,9 +543,7 @@ class MediaProvider extends ChangeNotifier {
         recentlyWatched =
             decoded.map((e) => RecentVideoItem.fromJson(e)).toList();
       }
-    } catch (e, st) {
-      errorDetails = 'LOAD HISTORY ERROR:\n$e\n\n$st';
-    }
+    } catch (_) {}
   }
 
   int getSavedPositionMs(String path) {

@@ -12,6 +12,8 @@ import 'settings_screen.dart';
 
 enum PlayerRotationMode { autoRotate, landscape, portrait }
 
+enum VideoFitMode { contain, cover, fill }
+
 class PlayerQueueItem {
   final String id;
   final String title;
@@ -30,6 +32,7 @@ class PlayerScreen extends StatefulWidget {
   final String mediaId;
   final List<PlayerQueueItem> playlist;
   final int initialIndex;
+  final Future<List<PlayerQueueItem>> Function()? asyncPlaylistLoader;
 
   const PlayerScreen({
     super.key,
@@ -38,6 +41,7 @@ class PlayerScreen extends StatefulWidget {
     required this.mediaId,
     this.playlist = const [],
     this.initialIndex = 0,
+    this.asyncPlaylistLoader,
   });
 
   @override
@@ -64,10 +68,15 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _autoContinueNext = true;
   bool _backgroundAudioActive = false;
   bool _isMuted = false;
+  bool _isExiting = false;
+  bool _isDisposed = false;
   double _playbackSpeed = 1.0;
   double _volumeBoostPercent = 100.0;
   double _preMuteVolume = 100.0;
   PlayerRotationMode _rotationMode = PlayerRotationMode.autoRotate;
+  VideoFitMode _fitMode = VideoFitMode.contain;
+  String? _hudStatusMessage;
+  Timer? _hudTimer;
   String? _playerError;
   Timer? _hideTimer;
   Timer? _sleepTimer;
@@ -98,13 +107,16 @@ class _PlayerScreenState extends State<PlayerScreen>
   @override
   void initState() {
     super.initState();
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    // استخدام edgeToEdge يمنع القفز والاهتزاز البصري عند الدخول والخروج من المشغل
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations(DeviceOrientation.values);
 
     _discSpinController = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 9),
     );
+
+    _bgAudioChannel.setMethodCallHandler(_handleNativeNotificationAction);
 
     if (widget.playlist.isNotEmpty) {
       _queue = List<PlayerQueueItem>.from(widget.playlist);
@@ -120,6 +132,17 @@ class _PlayerScreenState extends State<PlayerScreen>
       _currentIndex = 0;
     }
 
+    if (widget.asyncPlaylistLoader != null) {
+      widget.asyncPlaylistLoader!().then((loadedQueue) {
+        if (!mounted || _isDisposed || loadedQueue.isEmpty) return;
+        final idx = loadedQueue.indexWhere((q) => q.id == _currentId);
+        setState(() {
+          _queue = loadedQueue;
+          _currentIndex = idx >= 0 ? idx : 0;
+        });
+      });
+    }
+
     try {
       _player = Player();
       _controller = VideoController(
@@ -130,6 +153,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       );
 
       _player.stream.playing.listen((playing) {
+        if (_isDisposed) return;
         if (playing && _backgroundAudioActive) {
           if (!_discSpinController.isAnimating) {
             _discSpinController.repeat();
@@ -139,16 +163,20 @@ class _PlayerScreenState extends State<PlayerScreen>
             _discSpinController.stop();
           }
         }
+        if (_backgroundAudioActive) {
+          _syncBackgroundNotification();
+        }
       });
 
       _player.stream.error.listen((err) {
-        if (mounted && err.isNotEmpty) {
+        if (!mounted || _isDisposed) return;
+        if (err.isNotEmpty) {
           setState(() => _playerError = 'PLAYER ENGINE ERROR:\n$err');
         }
       });
 
       _player.stream.completed.listen((completed) {
-        if (!mounted || !completed) return;
+        if (!mounted || _isDisposed || !completed) return;
         if (_isLooping) {
           _player.seek(Duration.zero);
           _player.play();
@@ -165,11 +193,70 @@ class _PlayerScreenState extends State<PlayerScreen>
     _startHideTimer();
   }
 
+  void _showHudBanner(String text) {
+    _hudTimer?.cancel();
+    setState(() => _hudStatusMessage = text);
+    _hudTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted && !_isDisposed) {
+        setState(() => _hudStatusMessage = null);
+      }
+    });
+  }
+
+  Future<dynamic> _handleNativeNotificationAction(MethodCall call) async {
+    if (!mounted || _isDisposed) return;
+    switch (call.method) {
+      case 'onNotificationPrevious':
+        if (_hasPrevious) await _playAtIndex(_currentIndex - 1);
+        break;
+      case 'onNotificationTogglePlay':
+        await _togglePlayPauseInstant();
+        break;
+      case 'onNotificationNext':
+        if (_hasNext) await _playAtIndex(_currentIndex + 1);
+        break;
+      case 'onNotificationModeChanged':
+        final args = call.arguments as Map?;
+        setState(() {
+          _isLooping = (args?['loop'] as bool?) ?? _isLooping;
+          _autoContinueNext =
+              (args?['autoContinue'] as bool?) ?? _autoContinueNext;
+        });
+        await _player.setPlaylistMode(
+            _isLooping ? PlaylistMode.single : PlaylistMode.none);
+        break;
+      case 'onNotificationClose':
+        await _player.pause();
+        if (mounted) setState(() => _backgroundAudioActive = false);
+        break;
+    }
+  }
+
+  Future<void> _exitPlayerSmoothly() async {
+    if (_isExiting) return;
+    _isExiting = true;
+    _saveProgress();
+
+    // إيقاف التشغيل وإعادة الاتجاه العمودي قبل إغلاق الصفحة لمنع أي اهتزاز بصري
+    try {
+      await _player.pause();
+    } catch (_) {}
+    await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+
+    if (mounted) {
+      Navigator.of(context).pop();
+    }
+  }
+
   Future<void> _loadCurrentMedia() async {
+    if (_isDisposed) return;
     try {
       _playerError = null;
       await MediaProvider.registerAndStopPreviousPlayer(_player);
+      if (_isDisposed) return;
       await _player.open(Media(_currentPath));
+      if (_isDisposed) return;
       await _player.setRate(_playbackSpeed);
       await _player.setVolume(_isMuted ? 0.0 : _volumeBoostPercent);
       await _player.setPlaylistMode(
@@ -178,22 +265,22 @@ class _PlayerScreenState extends State<PlayerScreen>
       _mediaProvider?.markVideoAsSeen(_currentId);
 
       final savedMs = _mediaProvider?.getSavedPositionMs(_currentPath) ?? 0;
-      if (savedMs > 2000 && mounted) {
+      if (savedMs > 2000 && mounted && !_isDisposed) {
         await _player.seek(Duration(milliseconds: savedMs));
       }
 
-      if (_backgroundAudioActive) {
+      if (_backgroundAudioActive && !_isDisposed) {
         await _syncBackgroundNotification();
       }
     } catch (e, st) {
-      if (mounted) {
+      if (mounted && !_isDisposed) {
         setState(() => _playerError = 'OPEN MEDIA ERROR:\n$e\n\n$st');
       }
     }
   }
 
   Future<void> _playAtIndex(int index) async {
-    if (index < 0 || index >= _queue.length) return;
+    if (_isDisposed || index < 0 || index >= _queue.length) return;
     _saveProgress();
     setState(() {
       _currentIndex = index;
@@ -205,7 +292,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   void _startHideTimer() {
     _hideTimer?.cancel();
     _hideTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted && _showControls) {
+      if (mounted && !_isDisposed && _showControls) {
         setState(() => _showControls = false);
       }
     });
@@ -217,6 +304,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Future<void> _togglePlayPauseInstant() async {
+    if (_isDisposed) return;
     try {
       final currentlyPlaying = _player.state.playing;
       if (currentlyPlaying) {
@@ -224,20 +312,20 @@ class _PlayerScreenState extends State<PlayerScreen>
       } else {
         await _player.play();
       }
-      if (mounted) setState(() {});
-    } catch (e, st) {
-      if (mounted) {
-        setState(() => _playerError = 'PLAY/PAUSE ERROR:\n$e\n\n$st');
-      }
-    }
+      if (mounted && !_isDisposed) setState(() {});
+    } catch (_) {}
   }
 
   Future<void> _toggleMuteInstant() async {
+    if (_isDisposed) return;
     try {
       if (!_isMuted) {
         _preMuteVolume = _volumeBoostPercent > 0 ? _volumeBoostPercent : 100.0;
         await _player.setVolume(0.0);
-        if (mounted) setState(() => _isMuted = true);
+        if (mounted) {
+          setState(() => _isMuted = true);
+          _showHudBanner('تم كتم الصوت');
+        }
       } else {
         final restore = _preMuteVolume > 0 ? _preMuteVolume : 100.0;
         await _player.setVolume(restore);
@@ -246,13 +334,45 @@ class _PlayerScreenState extends State<PlayerScreen>
             _isMuted = false;
             _volumeBoostPercent = restore;
           });
+          _showHudBanner('الصوت: ${restore.round()}%');
         }
       }
-    } catch (e, st) {
-      if (mounted) {
-        setState(() => _playerError = 'MUTE ERROR:\n$e\n\n$st');
-      }
-    }
+    } catch (_) {}
+  }
+
+  void _cycleVideoFitMode() {
+    final next = switch (_fitMode) {
+      VideoFitMode.contain => VideoFitMode.cover,
+      VideoFitMode.cover => VideoFitMode.fill,
+      VideoFitMode.fill => VideoFitMode.contain,
+    };
+    setState(() => _fitMode = next);
+    _showHudBanner('ملاءمة الشاشة: ${_fitModeLabel()}');
+    _startHideTimer();
+  }
+
+  BoxFit _currentBoxFit() {
+    return switch (_fitMode) {
+      VideoFitMode.contain => BoxFit.contain,
+      VideoFitMode.cover => BoxFit.cover,
+      VideoFitMode.fill => BoxFit.fill,
+    };
+  }
+
+  String _fitModeLabel() {
+    return switch (_fitMode) {
+      VideoFitMode.contain => 'احتواء',
+      VideoFitMode.cover => 'ملء الشاشة',
+      VideoFitMode.fill => 'تمديد',
+    };
+  }
+
+  IconData _fitModeIcon() {
+    return switch (_fitMode) {
+      VideoFitMode.contain => Icons.fit_screen_rounded,
+      VideoFitMode.cover => Icons.crop_free_rounded,
+      VideoFitMode.fill => Icons.aspect_ratio_rounded,
+    };
   }
 
   Future<void> _cycleRotationMode() async {
@@ -280,12 +400,11 @@ class _PlayerScreenState extends State<PlayerScreen>
           break;
       }
 
-      if (mounted) setState(() => _rotationMode = next);
-    } catch (e, st) {
       if (mounted) {
-        setState(() => _playerError = 'ROTATION MODE ERROR:\n$e\n\n$st');
+        setState(() => _rotationMode = next);
+        _showHudBanner('الاتجاه: ${_rotationLabel()}');
       }
-    }
+    } catch (_) {}
   }
 
   String _rotationLabel() {
@@ -350,6 +469,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     try {
       await _bgAudioChannel.invokeMethod('updateNotification', {
         'title': _currentTitle,
+        'path': _currentPath,
         'loop': _isLooping,
         'autoContinue': _autoContinueNext,
         'hasPrevious': _hasPrevious,
@@ -358,14 +478,11 @@ class _PlayerScreenState extends State<PlayerScreen>
         'accentColor':
             AppThemeController.activeTheme.value.primaryColor.toARGB32(),
       });
-    } catch (e) {
-      if (mounted) {
-        setState(() => _playerError = 'NOTIFICATION UPDATE ERROR:\n$e');
-      }
-    }
+    } catch (_) {}
   }
 
   void _saveProgress() {
+    if (_isDisposed) return;
     try {
       final provider = _mediaProvider;
       if (provider == null) return;
@@ -382,20 +499,18 @@ class _PlayerScreenState extends State<PlayerScreen>
           ),
         );
       }
-    } catch (e) {
-      globalCrashNotifier.value = 'SAVE PROGRESS EXCEPTION:\n$e';
-    }
+    } catch (_) {}
   }
 
   @override
   void dispose() {
-    _saveProgress();
+    _isDisposed = true;
     _hideTimer?.cancel();
+    _hudTimer?.cancel();
     _sleepTimer?.cancel();
     _discSpinController.dispose();
+    _bgAudioChannel.setMethodCallHandler(null);
     MediaProvider.releasePlayer(_player);
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    SystemChrome.setPreferredOrientations(DeviceOrientation.values);
     super.dispose();
   }
 
@@ -462,13 +577,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                           _volumeBoostPercent = val;
                           _isMuted = val <= 0.0;
                         });
-                        try {
+                        if (!_isDisposed) {
                           await _player.setVolume(val);
-                        } catch (e) {
-                          if (mounted) {
-                            setState(
-                                () => _playerError = 'VOLUME BOOST ERROR:\n$e');
-                          }
                         }
                       },
                     ),
@@ -482,7 +592,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                               _volumeBoostPercent = 100.0;
                               _isMuted = false;
                             });
-                            await _player.setVolume(100.0);
+                            if (!_isDisposed) await _player.setVolume(100.0);
                           },
                           child: const Text('Normal 100%',
                               style: TextStyle(color: Colors.white70)),
@@ -498,7 +608,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                               _volumeBoostPercent = 130.0;
                               _isMuted = false;
                             });
-                            await _player.setVolume(130.0);
+                            if (!_isDisposed) await _player.setVolume(130.0);
                           },
                           child: const Text('Max +30% Boost'),
                         ),
@@ -555,7 +665,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                       _toggleBackgroundAudioMode();
                     }),
                     _optionButton(
-                        Icons.picture_in_picture_alt_rounded, 'Pop-up Play',
+                        Icons.picture_in_picture_alt_rounded,
+                        'Pop-up Play',
                         accent, () {
                       Navigator.pop(ctx);
                       _enterPipMode();
@@ -569,7 +680,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                         _isLooping
                             ? Icons.repeat_one_rounded
                             : Icons.repeat_rounded,
-                        _isLooping ? 'Loop On' : 'Loop Off', accent, () {
+                        _isLooping ? 'Loop On' : 'Loop Off',
+                        accent, () {
                       setState(() => _isLooping = !_isLooping);
                       _player.setPlaylistMode(
                           _isLooping ? PlaylistMode.single : PlaylistMode.none);
@@ -584,10 +696,9 @@ class _PlayerScreenState extends State<PlayerScreen>
                       _syncBackgroundNotification();
                       Navigator.pop(ctx);
                     }),
-                    _optionButton(
-                        _rotationIcon(), _rotationLabel(), accent, () {
+                    _optionButton(_fitModeIcon(), _fitModeLabel(), accent, () {
                       Navigator.pop(ctx);
-                      _cycleRotationMode();
+                      _cycleVideoFitMode();
                     }),
                     _optionButton(Icons.lock_outline_rounded, 'Lock Screen',
                         accent, () {
@@ -639,6 +750,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     final nextIdx = (speeds.indexOf(_playbackSpeed) + 1) % speeds.length;
     setState(() => _playbackSpeed = speeds[nextIdx]);
     _player.setRate(_playbackSpeed);
+    _showHudBanner('السرعة: ${_playbackSpeed}x');
   }
 
   Widget _buildRotatingMusicDisc(Color accent) {
@@ -673,7 +785,6 @@ class _PlayerScreenState extends State<PlayerScreen>
                         border: Border.all(color: accent, width: 2.5),
                       ),
                     ),
-                    // توزيع حروف MOHAMMED ALKAWLANI بزوايا دائرية حول القرص
                     for (int i = 0; i < chars.length; i++) ...[
                       Builder(
                         builder: (_) {
@@ -741,303 +852,379 @@ class _PlayerScreenState extends State<PlayerScreen>
     final boostExtra =
         ((_volumeBoostPercent - 100.0).clamp(0.0, 30.0)).round();
 
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: KawlaniGestureOverlay(
-        player: _player,
-        isScreenLocked: _isScreenLocked,
-        onToggleControls: _toggleControls,
-        onHoldSpeedChanged: (isHolding2x) {
-          final targetSpeed = isHolding2x ? 2.0 : _playbackSpeed;
-          _player.setRate(targetSpeed);
-        },
-        onVolumeBoostChanged: (vol) {
-          setState(() {
-            _volumeBoostPercent = vol;
-            _isMuted = vol <= 0.0;
-          });
-        },
-        child: Stack(
-          children: [
-            Center(
-              child: _backgroundAudioActive
-                  ? _buildRotatingMusicDisc(accent)
-                  : Video(
-                      controller: _controller,
-                      controls: NoVideoControls,
-                    ),
-            ),
-            // زر الدوران السريع في حافة الشاشة الجانبية
-            if (!_isScreenLocked && _showControls)
-              Positioned(
-                right: 10,
-                top: 0,
-                bottom: 0,
-                child: Center(
-                  child: Material(
-                    color: Colors.black54,
-                    shape: const CircleBorder(),
-                    child: InkWell(
-                      customBorder: const CircleBorder(),
-                      onTap: _cycleRotationMode,
-                      child: Padding(
-                        padding: const EdgeInsets.all(10),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(_rotationIcon(), color: accent, size: 22),
-                            const SizedBox(height: 2),
-                            Text(
-                              _rotationLabel(),
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            if (_playerError != null)
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _exitPlayerSmoothly();
+        }
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: KawlaniGestureOverlay(
+          player: _player,
+          isScreenLocked: _isScreenLocked,
+          onToggleControls: _toggleControls,
+          onHoldSpeedChanged: (isHolding2x) {
+            if (_isDisposed) return;
+            final targetSpeed = isHolding2x ? 2.0 : _playbackSpeed;
+            _player.setRate(targetSpeed);
+          },
+          onVolumeBoostChanged: (vol) {
+            setState(() {
+              _volumeBoostPercent = vol;
+              _isMuted = vol <= 0.0;
+            });
+          },
+          child: Stack(
+            children: [
               Center(
-                child: Container(
-                  margin: const EdgeInsets.all(20),
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF221111),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: Colors.redAccent),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text(
-                        'Playback Error',
-                        style: TextStyle(
-                          color: Colors.redAccent,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16,
-                        ),
+                child: _backgroundAudioActive
+                    ? _buildRotatingMusicDisc(accent)
+                    : Video(
+                        controller: _controller,
+                        fit: _currentBoxFit(),
+                        controls: NoVideoControls,
                       ),
-                      const SizedBox(height: 8),
-                      SelectableText(
-                        _playerError!,
-                        style:
-                            const TextStyle(color: Colors.white, fontSize: 12),
-                      ),
-                      const SizedBox(height: 12),
-                      ElevatedButton(
-                        onPressed: () => Navigator.pop(context),
-                        child: const Text('Close'),
-                      ),
-                    ],
-                  ),
-                ),
               ),
-            if (_isScreenLocked && _showControls)
-              Positioned(
-                top: 32,
-                left: 24,
-                child: IconButton.filled(
-                  style: IconButton.styleFrom(
-                      backgroundColor: Colors.black54, foregroundColor: accent),
-                  onPressed: () => setState(() => _isScreenLocked = false),
-                  icon: const Icon(Icons.lock_open_rounded),
-                ),
-              ),
-            if (!_isScreenLocked && _showControls) ...[
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
-                  decoration: const BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [Colors.black87, Colors.transparent],
+              if (_hudStatusMessage != null)
+                Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 18, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.78),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: accent.withValues(alpha: 0.6)),
+                    ),
+                    child: Text(
+                      _hudStatusMessage!,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                      ),
                     ),
                   ),
-                  child: Row(
-                    children: [
-                      IconButton(
-                        icon: const Icon(Icons.arrow_back_rounded,
-                            color: Colors.white),
-                        onPressed: () => Navigator.pop(context),
-                      ),
-                      Expanded(
-                        child: Text(
-                          _currentTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 16),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Mute / Unmute',
-                        icon: Icon(
-                          _isMuted
-                              ? Icons.volume_off_rounded
-                              : Icons.volume_up_rounded,
-                          color: _isMuted
-                              ? Colors.redAccent
-                              : (boostExtra > 0 ? Colors.amber : Colors.white),
-                        ),
-                        onPressed: _toggleMuteInstant,
-                      ),
-                      IconButton(
-                        tooltip: 'Background Audio',
-                        icon: Icon(
-                          Icons.headphones_rounded,
-                          color: _backgroundAudioActive ? accent : Colors.white,
-                        ),
-                        onPressed: _toggleBackgroundAudioMode,
-                      ),
-                      IconButton(
-                        tooltip: '+30% Volume Boost',
-                        icon: Icon(
-                          Icons.graphic_eq_rounded,
-                          color: boostExtra > 0 ? Colors.redAccent : accent,
-                        ),
-                        onPressed: _showBoostSheet,
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.more_vert_rounded,
-                            color: Colors.white),
-                        onPressed: _showOptionsSheet,
-                      ),
-                    ],
-                  ),
                 ),
-              ),
-              Positioned(
-                bottom: 0,
-                left: 0,
-                right: 0,
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-                  decoration: const BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.bottomCenter,
-                      end: Alignment.topCenter,
-                      colors: [Colors.black87, Colors.transparent],
-                    ),
-                  ),
-                  child: StreamBuilder<Duration>(
-                    stream: _player.stream.position,
-                    builder: (context, snapshot) {
-                      final pos = snapshot.data ?? _player.state.position;
-                      final dur = _player.state.duration;
-                      final maxMs = dur.inMilliseconds > 0
-                          ? dur.inMilliseconds.toDouble()
-                          : 1.0;
-                      final valMs =
-                          pos.inMilliseconds.toDouble().clamp(0.0, maxMs);
-
-                      return Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Row(
+              // زر كتم الصوت في منتصف يسار الشاشة مقابل زر الدوران
+              if (!_isScreenLocked && _showControls)
+                Positioned(
+                  left: 10,
+                  top: 0,
+                  bottom: 0,
+                  child: Center(
+                    child: Material(
+                      color: Colors.black54,
+                      shape: const CircleBorder(),
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: _toggleMuteInstant,
+                        child: Padding(
+                          padding: const EdgeInsets.all(10),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text(_formatDuration(pos),
-                                  style: const TextStyle(
-                                      color: Colors.white, fontSize: 12)),
-                              Expanded(
-                                child: Slider(
-                                  value: valMs,
-                                  max: maxMs,
-                                  activeColor: accent,
-                                  inactiveColor: Colors.white24,
-                                  onChanged: (v) {
-                                    _player.seek(
-                                        Duration(milliseconds: v.round()));
-                                  },
+                              Icon(
+                                _isMuted
+                                    ? Icons.volume_off_rounded
+                                    : Icons.volume_up_rounded,
+                                color: _isMuted ? Colors.redAccent : accent,
+                                size: 22,
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                _isMuted ? 'Mute' : 'Sound',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
                                 ),
                               ),
-                              Text(_formatDuration(dur),
-                                  style: const TextStyle(
-                                      color: Colors.white, fontSize: 12)),
                             ],
                           ),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              // زر الدوران في منتصف يمين الشاشة
+              if (!_isScreenLocked && _showControls)
+                Positioned(
+                  right: 10,
+                  top: 0,
+                  bottom: 0,
+                  child: Center(
+                    child: Material(
+                      color: Colors.black54,
+                      shape: const CircleBorder(),
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: _cycleRotationMode,
+                        child: Padding(
+                          padding: const EdgeInsets.all(10),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              IconButton(
-                                icon: const Icon(Icons.lock_outline_rounded,
-                                    color: Colors.white),
-                                onPressed: () =>
-                                    setState(() => _isScreenLocked = true),
-                              ),
-                              IconButton(
-                                tooltip: 'Previous Video',
-                                icon: Icon(
-                                  Icons.skip_previous_rounded,
-                                  color: _hasPrevious
-                                      ? Colors.white
-                                      : Colors.white24,
-                                  size: 32,
+                              Icon(_rotationIcon(), color: accent, size: 22),
+                              const SizedBox(height: 2),
+                              Text(
+                                _rotationLabel(),
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
                                 ),
-                                onPressed: _hasPrevious
-                                    ? () => _playAtIndex(_currentIndex - 1)
-                                    : null,
-                              ),
-                              StreamBuilder<bool>(
-                                stream: _player.stream.playing,
-                                initialData: _player.state.playing,
-                                builder: (context, playingSnap) {
-                                  final isPlaying = playingSnap.data ??
-                                      _player.state.playing;
-                                  return IconButton.filled(
-                                    style: IconButton.styleFrom(
-                                      backgroundColor: accent,
-                                      foregroundColor: Colors.black,
-                                    ),
-                                    iconSize: 34,
-                                    icon: Icon(isPlaying
-                                        ? Icons.pause_rounded
-                                        : Icons.play_arrow_rounded),
-                                    onPressed: _togglePlayPauseInstant,
-                                  );
-                                },
-                              ),
-                              IconButton(
-                                tooltip: 'Next Video',
-                                icon: Icon(
-                                  Icons.skip_next_rounded,
-                                  color:
-                                      _hasNext ? Colors.white : Colors.white24,
-                                  size: 32,
-                                ),
-                                onPressed: _hasNext
-                                    ? () => _playAtIndex(_currentIndex + 1)
-                                    : null,
-                              ),
-                              IconButton(
-                                tooltip: 'Play Options',
-                                icon: const Icon(Icons.tune_rounded,
-                                    color: Colors.white),
-                                onPressed: _showOptionsSheet,
                               ),
                             ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              if (_playerError != null)
+                Center(
+                  child: Container(
+                    margin: const EdgeInsets.all(20),
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF221111),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: Colors.redAccent),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text(
+                          'Playback Error',
+                          style: TextStyle(
+                            color: Colors.redAccent,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        SelectableText(
+                          _playerError!,
+                          style: const TextStyle(
+                              color: Colors.white, fontSize: 12),
+                        ),
+                        const SizedBox(height: 12),
+                        ElevatedButton(
+                          onPressed: _exitPlayerSmoothly,
+                          child: const Text('Close'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              if (_isScreenLocked && _showControls)
+                Positioned(
+                  top: 40,
+                  left: 24,
+                  child: IconButton.filled(
+                    style: IconButton.styleFrom(
+                        backgroundColor: Colors.black54,
+                        foregroundColor: accent),
+                    onPressed: () => setState(() => _isScreenLocked = false),
+                    icon: const Icon(Icons.lock_open_rounded),
+                  ),
+                ),
+              if (!_isScreenLocked && _showControls) ...[
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: SafeArea(
+                    bottom: false,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [Colors.black87, Colors.transparent],
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          IconButton(
+                            icon: const Icon(Icons.arrow_back_rounded,
+                                color: Colors.white),
+                            onPressed: _exitPlayerSmoothly,
+                          ),
+                          Expanded(
+                            child: Text(
+                              _currentTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 16),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Background Audio',
+                            icon: Icon(
+                              Icons.headphones_rounded,
+                              color: _backgroundAudioActive
+                                  ? accent
+                                  : Colors.white,
+                            ),
+                            onPressed: _toggleBackgroundAudioMode,
+                          ),
+                          IconButton(
+                            tooltip: '+30% Volume Boost',
+                            icon: Icon(
+                              Icons.graphic_eq_rounded,
+                              color: boostExtra > 0 ? Colors.redAccent : accent,
+                            ),
+                            onPressed: _showBoostSheet,
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.more_vert_rounded,
+                                color: Colors.white),
+                            onPressed: _showOptionsSheet,
                           ),
                         ],
-                      );
-                    },
+                      ),
+                    ),
                   ),
                 ),
-              ),
+                Positioned(
+                  bottom: 0,
+                  left: 0,
+                  right: 0,
+                  child: SafeArea(
+                    top: false,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 14),
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.bottomCenter,
+                          end: Alignment.topCenter,
+                          colors: [Colors.black87, Colors.transparent],
+                        ),
+                      ),
+                      child: StreamBuilder<Duration>(
+                        stream: _player.stream.position,
+                        builder: (context, snapshot) {
+                          final pos = snapshot.data ?? _player.state.position;
+                          final dur = _player.state.duration;
+                          final maxMs = dur.inMilliseconds > 0
+                              ? dur.inMilliseconds.toDouble()
+                              : 1.0;
+                          final valMs =
+                              pos.inMilliseconds.toDouble().clamp(0.0, maxMs);
+
+                          return Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Row(
+                                children: [
+                                  Text(_formatDuration(pos),
+                                      style: const TextStyle(
+                                          color: Colors.white, fontSize: 12)),
+                                  Expanded(
+                                    child: Slider(
+                                      value: valMs,
+                                      max: maxMs,
+                                      activeColor: accent,
+                                      inactiveColor: Colors.white24,
+                                      onChanged: (v) {
+                                        if (!_isDisposed) {
+                                          _player.seek(Duration(
+                                              milliseconds: v.round()));
+                                        }
+                                      },
+                                    ),
+                                  ),
+                                  Text(_formatDuration(dur),
+                                      style: const TextStyle(
+                                          color: Colors.white, fontSize: 12)),
+                                ],
+                              ),
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceEvenly,
+                                children: [
+                                  IconButton(
+                                    tooltip: 'Lock Screen',
+                                    icon: const Icon(Icons.lock_outline_rounded,
+                                        color: Colors.white),
+                                    onPressed: () =>
+                                        setState(() => _isScreenLocked = true),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Previous Video',
+                                    icon: Icon(
+                                      Icons.skip_previous_rounded,
+                                      color: _hasPrevious
+                                          ? Colors.white
+                                          : Colors.white24,
+                                      size: 32,
+                                    ),
+                                    onPressed: _hasPrevious
+                                        ? () => _playAtIndex(_currentIndex - 1)
+                                        : null,
+                                  ),
+                                  StreamBuilder<bool>(
+                                    stream: _player.stream.playing,
+                                    initialData: _player.state.playing,
+                                    builder: (context, playingSnap) {
+                                      final isPlaying = playingSnap.data ??
+                                          _player.state.playing;
+                                      return IconButton.filled(
+                                        style: IconButton.styleFrom(
+                                          backgroundColor: accent,
+                                          foregroundColor: Colors.black,
+                                        ),
+                                        iconSize: 34,
+                                        icon: Icon(isPlaying
+                                            ? Icons.pause_rounded
+                                            : Icons.play_arrow_rounded),
+                                        onPressed: _togglePlayPauseInstant,
+                                      );
+                                    },
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Next Video',
+                                    icon: Icon(
+                                      Icons.skip_next_rounded,
+                                      color: _hasNext
+                                          ? Colors.white
+                                          : Colors.white24,
+                                      size: 32,
+                                    ),
+                                    onPressed: _hasNext
+                                        ? () => _playAtIndex(_currentIndex + 1)
+                                        : null,
+                                  ),
+                                  // زر ملاءمة الشاشة في الأسفل بدل زر الخيارات المكرر
+                                  IconButton(
+                                    tooltip: 'ملاءمة الشاشة (${_fitModeLabel()})',
+                                    icon: Icon(_fitModeIcon(),
+                                        color: _fitMode == VideoFitMode.contain
+                                            ? Colors.white
+                                            : accent),
+                                    onPressed: _cycleVideoFitMode,
+                                  ),
+                                ],
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );

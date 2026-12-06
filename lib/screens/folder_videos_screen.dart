@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:photo_manager/photo_manager.dart';
@@ -19,8 +18,12 @@ class FolderVideosScreen extends StatefulWidget {
 }
 
 class _FolderVideosScreenState extends State<FolderVideosScreen> {
+  static const _shareChannel =
+      MethodChannel('com.alkawlani.kawlani_player/share');
+
   List<AssetEntity> _videos = [];
   bool _isLoading = true;
+  bool _isOpeningVideo = false;
   String? _errorText;
   MediaSortOption _localSortOption = MediaSortOption.date;
   bool _localSortAsc = false;
@@ -80,6 +83,7 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
   }
 
   void _showFolderSortMenu(Color accent, Color cardColor) {
+    final textColor = AppThemeController.effectiveText;
     showModalBottomSheet(
       context: context,
       backgroundColor: cardColor,
@@ -94,10 +98,10 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
+                Text(
                   'Sort Videos By',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: textColor,
                     fontSize: 16,
                     fontWeight: FontWeight.bold,
                   ),
@@ -125,12 +129,14 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
     Color accent,
   ) {
     final selected = _localSortOption == option;
+    final textColor = AppThemeController.effectiveText;
+    final subTextColor = AppThemeController.effectiveSubText;
     return ListTile(
-      leading: Icon(icon, color: selected ? accent : Colors.white60),
+      leading: Icon(icon, color: selected ? accent : subTextColor),
       title: Text(
         label,
         style: TextStyle(
-          color: selected ? Colors.white : Colors.white70,
+          color: selected ? textColor : subTextColor,
           fontWeight: selected ? FontWeight.bold : FontWeight.normal,
         ),
       ),
@@ -165,48 +171,76 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
   }
 
   Future<void> _openVideoAt(List<AssetEntity> list, int index) async {
+    if (_isOpeningVideo) return;
+    _isOpeningVideo = true;
     try {
       final provider = context.read<MediaProvider>();
       final target = list[index];
       await provider.markVideoAsSeen(target.id, folderId: widget.folder.id);
 
       final targetFile = await target.file;
-      if (targetFile == null) {
-        globalCrashNotifier.value =
-            'FILE NULL ERROR: Could not resolve file for ${target.title} (${target.id})';
-        return;
-      }
+      if (targetFile == null) return;
 
-      final queue = <PlayerQueueItem>[];
-      for (final item in list) {
-        final f = await item.file;
-        if (f != null) {
-          queue.add(
-            PlayerQueueItem(
-              id: item.id,
-              title: item.title ?? 'Video',
-              filePath: f.path,
-            ),
-          );
+      final initialItem = PlayerQueueItem(
+        id: target.id,
+        title: target.title ?? 'Video',
+        filePath: targetFile.path,
+      );
+
+      Future<List<PlayerQueueItem>> buildQueueAsync() async {
+        final queue = <PlayerQueueItem>[];
+        for (final item in list.take(80)) {
+          if (item.id == target.id) {
+            queue.add(initialItem);
+          } else {
+            final f = await item.file;
+            if (f != null) {
+              queue.add(
+                PlayerQueueItem(
+                  id: item.id,
+                  title: item.title ?? 'Video',
+                  filePath: f.path,
+                ),
+              );
+            }
+          }
         }
+        return queue;
       }
 
-      final resolvedIdx = queue.indexWhere((q) => q.id == target.id);
       if (!mounted) return;
-      Navigator.push(
+      await Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => PlayerScreen(
             filePath: targetFile.path,
             title: target.title ?? 'Video',
             mediaId: target.id,
-            playlist: queue,
-            initialIndex: resolvedIdx >= 0 ? resolvedIdx : 0,
+            playlist: [initialItem],
+            initialIndex: 0,
+            asyncPlaylistLoader: buildQueueAsync,
           ),
         ),
       );
     } catch (e, st) {
       globalCrashNotifier.value = 'OPEN FOLDER VIDEO ERROR:\n$e\n\n$st';
+    } finally {
+      _isOpeningVideo = false;
+    }
+  }
+
+  Future<void> _shareVideoFile(String path, String title) async {
+    try {
+      await _shareChannel.invokeMethod('shareFile', {
+        'path': path,
+        'title': title,
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذرت المشاركة: $e')),
+        );
+      }
     }
   }
 
@@ -217,7 +251,8 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
   ) async {
     final video = list[index];
     final accent = AppThemeController.activeTheme.value.primaryColor;
-    final cardColor = AppThemeController.activeTheme.value.surfaceColor;
+    final cardColor = AppThemeController.effectiveSurface;
+    final textColor = AppThemeController.effectiveText;
 
     File? resolvedFile;
     int sizeBytes = 0;
@@ -226,9 +261,7 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
       if (resolvedFile != null && await resolvedFile.exists()) {
         sizeBytes = await resolvedFile.length();
       }
-    } catch (e) {
-      globalCrashNotifier.value = 'READ VIDEO PROPERTIES ERROR:\n$e';
-    }
+    } catch (_) {}
 
     if (!context.mounted) return;
     showModalBottomSheet(
@@ -248,8 +281,8 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
                   video.title ?? 'Video Options',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: textColor,
                     fontWeight: FontWeight.bold,
                     fontSize: 15,
                   ),
@@ -257,18 +290,30 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
                 const SizedBox(height: 12),
                 ListTile(
                   leading: Icon(Icons.play_circle_fill_rounded, color: accent),
-                  title: const Text('Play Video',
-                      style: TextStyle(color: Colors.white)),
+                  title:
+                      Text('Play Video', style: TextStyle(color: textColor)),
                   onTap: () {
                     Navigator.pop(ctx);
                     _openVideoAt(list, index);
                   },
                 ),
                 ListTile(
+                  leading: Icon(Icons.share_rounded, color: accent),
+                  title: Text('Share Video (مشاركة)',
+                      style: TextStyle(color: textColor)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    if (resolvedFile != null) {
+                      _shareVideoFile(
+                          resolvedFile.path, video.title ?? 'Video');
+                    }
+                  },
+                ),
+                ListTile(
                   leading: Icon(Icons.drive_file_rename_outline_rounded,
                       color: accent),
-                  title: const Text('Rename File',
-                      style: TextStyle(color: Colors.white)),
+                  title:
+                      Text('Rename File', style: TextStyle(color: textColor)),
                   onTap: () {
                     Navigator.pop(ctx);
                     if (resolvedFile != null) {
@@ -278,36 +323,36 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
                 ),
                 ListTile(
                   leading: Icon(Icons.info_outline_rounded, color: accent),
-                  title: const Text('Properties & Path',
-                      style: TextStyle(color: Colors.white)),
+                  title: Text('Properties & Path',
+                      style: TextStyle(color: textColor)),
                   onTap: () {
                     Navigator.pop(ctx);
                     showDialog(
                       context: context,
                       builder: (dCtx) => AlertDialog(
                         backgroundColor: cardColor,
-                        title: const Text('Video Properties',
-                            style: TextStyle(color: Colors.white)),
+                        title: Text('Video Properties',
+                            style: TextStyle(color: textColor)),
                         content: Column(
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text('Name: ${video.title ?? "Video"}',
-                                style: const TextStyle(
-                                    color: Colors.white, fontSize: 12)),
+                                style:
+                                    TextStyle(color: textColor, fontSize: 12)),
                             const SizedBox(height: 6),
                             Text('Resolution: ${video.width}x${video.height}',
-                                style: const TextStyle(
-                                    color: Colors.white70, fontSize: 12)),
+                                style:
+                                    TextStyle(color: textColor, fontSize: 12)),
                             const SizedBox(height: 6),
                             Text(
                                 'Size: ${(sizeBytes / (1024 * 1024)).toStringAsFixed(2)} MB',
-                                style: const TextStyle(
-                                    color: Colors.white70, fontSize: 12)),
+                                style:
+                                    TextStyle(color: textColor, fontSize: 12)),
                             const SizedBox(height: 6),
                             Text('Path: ${resolvedFile?.path ?? "Unknown"}',
-                                style: const TextStyle(
-                                    color: Colors.white60, fontSize: 12)),
+                                style:
+                                    TextStyle(color: textColor, fontSize: 12)),
                           ],
                         ),
                         actions: [
@@ -325,8 +370,8 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
                 ),
                 ListTile(
                   leading: Icon(Icons.copy_rounded, color: accent),
-                  title: const Text('Copy File Path',
-                      style: TextStyle(color: Colors.white)),
+                  title: Text('Copy File Path',
+                      style: TextStyle(color: textColor)),
                   onTap: () {
                     Navigator.pop(ctx);
                     if (resolvedFile != null) {
@@ -349,21 +394,21 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
     final oldName = file.path.split(Platform.pathSeparator).last;
     final controller = TextEditingController(text: oldName);
     final accent = AppThemeController.activeTheme.value.primaryColor;
+    final textColor = AppThemeController.effectiveText;
 
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: AppThemeController.activeTheme.value.surfaceColor,
-        title: const Text('Rename File', style: TextStyle(color: Colors.white)),
+        backgroundColor: AppThemeController.effectiveSurface,
+        title: Text('Rename File', style: TextStyle(color: textColor)),
         content: TextField(
           controller: controller,
-          style: const TextStyle(color: Colors.white),
+          style: TextStyle(color: textColor),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child:
-                const Text('Cancel', style: TextStyle(color: Colors.white60)),
+            child: const Text('Cancel'),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
@@ -393,7 +438,9 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
   Widget build(BuildContext context) {
     final provider = context.watch<MediaProvider>();
     final accent = AppThemeController.activeTheme.value.primaryColor;
-    final cardColor = AppThemeController.activeTheme.value.surfaceColor;
+    final cardColor = AppThemeController.effectiveSurface;
+    final textColor = AppThemeController.effectiveText;
+    final subTextColor = AppThemeController.effectiveSubText;
     final sortedList = _sortedVideos;
 
     return Scaffold(
@@ -419,9 +466,9 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
                   ),
                 )
               : sortedList.isEmpty
-                  ? const Center(
+                  ? Center(
                       child: Text('No videos in this folder',
-                          style: TextStyle(color: Colors.white60)),
+                          style: TextStyle(color: subTextColor)),
                     )
                   : ListView.separated(
                       padding: const EdgeInsets.all(16),
@@ -433,7 +480,6 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
                         final Uint8List? thumbBytes =
                             provider.thumbnailCache[video.id];
                         if (thumbBytes == null) {
-                          // تحميل تدريجي عند ظهور العنصر على الشاشة
                           // ignore: unawaited_futures
                           provider.getThumbnailForEntity(video);
                         }
@@ -455,8 +501,8 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
                               borderRadius: BorderRadius.circular(12),
                               border: Border.all(
                                 color: isNew
-                                    ? accent.withValues(alpha: 0.45)
-                                    : Colors.white10,
+                                    ? Colors.redAccent.withValues(alpha: 0.55)
+                                    : accent.withValues(alpha: 0.14),
                               ),
                             ),
                             child: Row(
@@ -482,6 +528,30 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
                                               Icons.play_circle_fill_rounded,
                                               color: accent,
                                               size: 30,
+                                            ),
+                                          ),
+                                        if (isNew)
+                                          Positioned(
+                                            top: 4,
+                                            left: 4,
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 5,
+                                                      vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: Colors.redAccent,
+                                                borderRadius:
+                                                    BorderRadius.circular(4),
+                                              ),
+                                              child: const Text(
+                                                'NEW',
+                                                style: TextStyle(
+                                                  color: Colors.white,
+                                                  fontSize: 8,
+                                                  fontWeight: FontWeight.w900,
+                                                ),
+                                              ),
                                             ),
                                           ),
                                         Positioned(
@@ -528,57 +598,28 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
                                     children: [
-                                      Row(
-                                        children: [
-                                          Expanded(
-                                            child: Text(
-                                              video.title ?? 'Untitled Video',
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(
-                                                color: Colors.white,
-                                                fontWeight: FontWeight.w600,
-                                                fontSize: 14,
-                                              ),
-                                            ),
-                                          ),
-                                          if (isNew)
-                                            Container(
-                                              margin: const EdgeInsets.only(
-                                                  left: 8),
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                      horizontal: 6,
-                                                      vertical: 2),
-                                              decoration: BoxDecoration(
-                                                color: accent,
-                                                borderRadius:
-                                                    BorderRadius.circular(5),
-                                              ),
-                                              child: const Text(
-                                                'NEW',
-                                                style: TextStyle(
-                                                  color: Colors.black,
-                                                  fontSize: 9,
-                                                  fontWeight: FontWeight.w900,
-                                                ),
-                                              ),
-                                            ),
-                                        ],
+                                      Text(
+                                        video.title ?? 'Untitled Video',
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: textColor,
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 14,
+                                        ),
                                       ),
                                       const SizedBox(height: 6),
                                       Text(
                                         '${video.width}x${video.height}',
-                                        style: const TextStyle(
-                                            color: Colors.white54,
-                                            fontSize: 12),
+                                        style: TextStyle(
+                                            color: subTextColor, fontSize: 12),
                                       ),
                                     ],
                                   ),
                                 ),
                                 IconButton(
-                                  icon: const Icon(Icons.more_vert_rounded,
-                                      color: Colors.white60),
+                                  icon: Icon(Icons.more_vert_rounded,
+                                      color: subTextColor),
                                   onPressed: () => _showFolderVideoOptions(
                                       context, sortedList, index),
                                 ),

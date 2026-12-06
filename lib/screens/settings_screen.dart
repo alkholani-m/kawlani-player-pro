@@ -26,6 +26,7 @@ class AppThemeController {
   static const String _patternKey = 'kawlani_lock_pattern_seq';
   static const String _patternEnabledKey = 'kawlani_pattern_lock_enabled';
   static const String _userNameKey = 'kawlani_user_display_name';
+  static const String _darkModeKey = 'kawlani_is_dark_mode';
 
   static const List<AppThemePreset> presets = [
     AppThemePreset(
@@ -63,6 +64,29 @@ class AppThemeController {
 
   static final ValueNotifier<String> userName = ValueNotifier<String>('');
 
+  static final ValueNotifier<bool> isDarkMode = ValueNotifier<bool>(true);
+
+  static Color get effectiveBackground => isDarkMode.value
+      ? activeTheme.value.backgroundColor
+      : const Color(0xFFF3F5F7);
+
+  static Color get effectiveSurface =>
+      isDarkMode.value ? activeTheme.value.surfaceColor : Colors.white;
+
+  static Color get effectiveText =>
+      isDarkMode.value ? Colors.white : const Color(0xFF111827);
+
+  static Color get effectiveSubText =>
+      isDarkMode.value ? Colors.white70 : const Color(0xFF4B5563);
+
+  static Future<void> toggleDarkMode() async {
+    isDarkMode.value = !isDarkMode.value;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_darkModeKey, isDarkMode.value);
+    } catch (_) {}
+  }
+
   static Future<void> loadSavedTheme() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -74,6 +98,7 @@ class AppThemeController {
         }
       }
       userName.value = (prefs.getString(_userNameKey) ?? '').trim();
+      isDarkMode.value = prefs.getBool(_darkModeKey) ?? true;
     } catch (e, st) {
       globalCrashNotifier.value = 'LOAD SETTINGS ERROR:\n$e\n\n$st';
     }
@@ -211,29 +236,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   void _showSetPinDialog() {
     final controller = TextEditingController();
+    final textColor = AppThemeController.effectiveText;
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: AppThemeController.activeTheme.value.surfaceColor,
-        title: const Text('Set 4-Digit App PIN',
-            style: TextStyle(color: Colors.white)),
+        backgroundColor: AppThemeController.effectiveSurface,
+        title:
+            Text('Set 4-Digit App PIN', style: TextStyle(color: textColor)),
         content: TextField(
           controller: controller,
           keyboardType: TextInputType.number,
           maxLength: 4,
           obscureText: true,
-          style: const TextStyle(
-              color: Colors.white, letterSpacing: 8, fontSize: 22),
+          style: TextStyle(color: textColor, letterSpacing: 8, fontSize: 22),
           decoration: const InputDecoration(
             hintText: '••••',
-            hintStyle: TextStyle(color: Colors.white38),
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child:
-                const Text('Cancel', style: TextStyle(color: Colors.white60)),
+            child: const Text('Cancel'),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
@@ -266,12 +289,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return StatefulBuilder(
           builder: (ctx, setDialogState) {
             final accent = AppThemeController.activeTheme.value.primaryColor;
+            final textColor = AppThemeController.effectiveText;
+            final subTextColor = AppThemeController.effectiveSubText;
             return AlertDialog(
-              backgroundColor: AppThemeController.activeTheme.value.surfaceColor,
-              title: const Text(
+              backgroundColor: AppThemeController.effectiveSurface,
+              title: Text(
                 'تعيين قفل النقش',
                 textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.white, fontSize: 16),
+                style: TextStyle(color: textColor, fontSize: 16),
               ),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -280,7 +305,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     instruction,
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      color: isError ? Colors.redAccent : Colors.white70,
+                      color: isError ? Colors.redAccent : subTextColor,
                       fontSize: 13,
                     ),
                   ),
@@ -326,8 +351,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               actions: [
                 TextButton(
                   onPressed: () => Navigator.pop(ctx),
-                  child: const Text('إلغاء',
-                      style: TextStyle(color: Colors.white60)),
+                  child: const Text('إلغاء'),
                 ),
               ],
             );
@@ -341,7 +365,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     final theme = AppThemeController.activeTheme.value;
     final accent = theme.primaryColor;
-    final cardColor = theme.surfaceColor;
+    final cardColor = AppThemeController.effectiveSurface;
+    final textColor = AppThemeController.effectiveText;
+    final subTextColor = AppThemeController.effectiveSubText;
+    final isDark = AppThemeController.isDarkMode.value;
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -361,15 +388,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
           decoration: BoxDecoration(
             color: cardColor,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: Colors.white10),
+            border: Border.all(color: accent.withValues(alpha: 0.15)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 'اسمك الشخصي (يظهر في ترحيب وعبارات الرئيسية)',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: textColor,
                   fontWeight: FontWeight.w600,
                   fontSize: 13,
                 ),
@@ -381,13 +408,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     child: TextField(
                       controller: _nameController,
                       textDirection: TextDirection.rtl,
-                      style: const TextStyle(color: Colors.white, fontSize: 15),
+                      style: TextStyle(color: textColor, fontSize: 15),
                       decoration: InputDecoration(
                         hintText: 'اكتب اسمك هنا (مثال: محمد)',
-                        hintStyle: const TextStyle(
-                            color: Colors.white38, fontSize: 13),
+                        hintStyle:
+                            TextStyle(color: subTextColor, fontSize: 13),
                         filled: true,
-                        fillColor: Colors.black26,
+                        fillColor: isDark
+                            ? Colors.black26
+                            : Colors.grey.withValues(alpha: 0.12),
                         contentPadding: const EdgeInsets.symmetric(
                             horizontal: 14, vertical: 12),
                         border: OutlineInputBorder(
@@ -437,7 +466,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           decoration: BoxDecoration(
             color: cardColor,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: Colors.white10),
+            border: Border.all(color: accent.withValues(alpha: 0.15)),
           ),
           child: Wrap(
             spacing: 10,
@@ -447,9 +476,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
               return ChoiceChip(
                 selected: selected,
                 selectedColor: preset.primaryColor.withValues(alpha: 0.25),
-                backgroundColor: Colors.black26,
+                backgroundColor: isDark
+                    ? Colors.black26
+                    : Colors.grey.withValues(alpha: 0.12),
                 side: BorderSide(
-                  color: selected ? preset.primaryColor : Colors.white24,
+                  color: selected
+                      ? preset.primaryColor
+                      : Colors.grey.withValues(alpha: 0.3),
                 ),
                 avatar: CircleAvatar(
                   backgroundColor: preset.primaryColor,
@@ -458,7 +491,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 label: Text(
                   preset.name,
                   style: TextStyle(
-                    color: selected ? Colors.white : Colors.white70,
+                    color: selected ? textColor : subTextColor,
                     fontWeight: selected ? FontWeight.bold : FontWeight.normal,
                   ),
                 ),
@@ -485,19 +518,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
           decoration: BoxDecoration(
             color: cardColor,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: Colors.white10),
+            border: Border.all(color: accent.withValues(alpha: 0.15)),
           ),
           child: Column(
             children: [
               SwitchListTile(
                 activeThumbColor: accent,
                 secondary: Icon(Icons.lock_outline_rounded, color: accent),
-                title: const Text('App PIN Lock',
+                title: Text('App PIN Lock',
                     style: TextStyle(
-                        color: Colors.white, fontWeight: FontWeight.w600)),
-                subtitle: const Text(
+                        color: textColor, fontWeight: FontWeight.w600)),
+                subtitle: Text(
                   'Protect KAWLANI Player with 4-digit PIN or Biometrics',
-                  style: TextStyle(color: Colors.white60, fontSize: 12),
+                  style: TextStyle(color: subTextColor, fontSize: 12),
                 ),
                 value: _isAppLocked,
                 onChanged: (val) async {
@@ -510,26 +543,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 },
               ),
               if (_isAppLocked) ...[
-                const Divider(height: 1, color: Colors.white10),
+                const Divider(height: 1),
                 ListTile(
                   leading: Icon(Icons.password_rounded, color: accent),
-                  title: const Text('Change PIN',
-                      style: TextStyle(color: Colors.white)),
-                  trailing: const Icon(Icons.chevron_right_rounded,
-                      color: Colors.white38),
+                  title: Text('Change PIN', style: TextStyle(color: textColor)),
+                  trailing:
+                      Icon(Icons.chevron_right_rounded, color: subTextColor),
                   onTap: _showSetPinDialog,
                 ),
               ],
-              const Divider(height: 1, color: Colors.white10),
+              const Divider(height: 1),
               SwitchListTile(
                 activeThumbColor: accent,
                 secondary: Icon(Icons.pattern_rounded, color: accent),
-                title: const Text('Pattern Lock',
+                title: Text('Pattern Lock',
                     style: TextStyle(
-                        color: Colors.white, fontWeight: FontWeight.w600)),
-                subtitle: const Text(
+                        color: textColor, fontWeight: FontWeight.w600)),
+                subtitle: Text(
                   'Unlock app using a custom dot pattern',
-                  style: TextStyle(color: Colors.white60, fontSize: 12),
+                  style: TextStyle(color: subTextColor, fontSize: 12),
                 ),
                 value: _isPatternLocked,
                 onChanged: (val) async {
@@ -542,13 +574,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 },
               ),
               if (_isPatternLocked) ...[
-                const Divider(height: 1, color: Colors.white10),
+                const Divider(height: 1),
                 ListTile(
                   leading: Icon(Icons.gesture_rounded, color: accent),
-                  title: const Text('Change Pattern',
-                      style: TextStyle(color: Colors.white)),
-                  trailing: const Icon(Icons.chevron_right_rounded,
-                      color: Colors.white38),
+                  title: Text('Change Pattern',
+                      style: TextStyle(color: textColor)),
+                  trailing:
+                      Icon(Icons.chevron_right_rounded, color: subTextColor),
                   onTap: _showPatternSetupDialog,
                 ),
               ],
@@ -570,16 +602,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
           decoration: BoxDecoration(
             color: cardColor,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: Colors.white10),
+            border: Border.all(color: accent.withValues(alpha: 0.15)),
           ),
           child: ListTile(
             leading: Icon(Icons.memory_rounded, color: accent),
-            title: const Text('Hardware Acceleration (HW+) & +30% Boost',
-                style: TextStyle(
-                    color: Colors.white, fontWeight: FontWeight.w600)),
-            subtitle: const Text(
+            title: Text('Hardware Acceleration (HW+) & +30% Boost',
+                style:
+                    TextStyle(color: textColor, fontWeight: FontWeight.w600)),
+            subtitle: Text(
               'libmpv GPU decoding + up to +30% extra audio boost supported',
-              style: TextStyle(color: Colors.white60, fontSize: 12),
+              style: TextStyle(color: subTextColor, fontSize: 12),
             ),
           ),
         ),
@@ -616,23 +648,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     child: Icon(Icons.code_rounded, color: accent, size: 28),
                   ),
                   const SizedBox(width: 14),
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
                           'MOHAMMED ALKAWLANI',
                           style: TextStyle(
-                            color: Colors.white,
+                            color: textColor,
                             fontWeight: FontWeight.bold,
                             fontSize: 16,
                             letterSpacing: 0.5,
                           ),
                         ),
-                        SizedBox(height: 4),
+                        const SizedBox(height: 4),
                         Text(
                           'Full-Stack Web & Flutter Developer',
-                          style: TextStyle(color: Colors.white70, fontSize: 13),
+                          style: TextStyle(color: subTextColor, fontSize: 13),
                         ),
                       ],
                     ),
@@ -640,10 +672,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ],
               ),
               const SizedBox(height: 14),
-              const Text(
+              Text(
                 'KAWLANI Player is crafted for ultra-fast local video and audio playback with hardware acceleration, gesture controls, background audio mode, pattern & PIN lock, and customizable themes.',
-                style: TextStyle(
-                    color: Colors.white60, fontSize: 13, height: 1.5),
+                style:
+                    TextStyle(color: subTextColor, fontSize: 13, height: 1.5),
               ),
               const SizedBox(height: 16),
               SizedBox(

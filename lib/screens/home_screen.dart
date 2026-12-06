@@ -20,8 +20,11 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  static const _shareChannel = MethodChannel('com.alkawlani.kawlani_player/share');
+
   int _currentTab = 0;
   bool _isSearching = false;
+  bool _isOpeningMedia = false;
   final TextEditingController _searchController = TextEditingController();
   Timer? _autoGreetingTimer;
   int _motivationTick = 0;
@@ -43,15 +46,27 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
+  IconData _iconForFolder(FolderCategory category) {
+    return switch (category) {
+      FolderCategory.sdCard => Icons.sd_storage_rounded,
+      FolderCategory.downloads => Icons.download_for_offline_rounded,
+      FolderCategory.camera => Icons.camera_alt_rounded,
+      FolderCategory.whatsapp => Icons.chat_bubble_rounded,
+      FolderCategory.telegram => Icons.send_rounded,
+      FolderCategory.screenshots => Icons.screenshot_rounded,
+      FolderCategory.movies => Icons.movie_filter_rounded,
+      FolderCategory.standard => Icons.folder_rounded,
+    };
+  }
+
   bool _isNearPrayerTime(DateTime now) {
     final totalMinutes = now.hour * 60 + now.minute;
-    // نوافذ أوقات الصلوات الخمس التقريبية (قبل الأذان بـ 10 دقائق وحتى 25 دقيقة بعده)
     const prayerWindows = <(int, int)>[
-      (4 * 60 + 40, 5 * 60 + 25),   // الفجر
-      (11 * 60 + 50, 12 * 60 + 35), // الظهر
-      (15 * 60 + 10, 15 * 60 + 50), // العصر
-      (17 * 60 + 40, 18 * 60 + 20), // المغرب
-      (19 * 60 + 0, 19 * 60 + 45),  // العشاء
+      (4 * 60 + 40, 5 * 60 + 25),
+      (11 * 60 + 50, 12 * 60 + 35),
+      (15 * 60 + 10, 15 * 60 + 50),
+      (17 * 60 + 40, 18 * 60 + 20),
+      (19 * 60 + 0, 19 * 60 + 45),
     ];
     for (final window in prayerWindows) {
       if (totalMinutes >= window.$1 && totalMinutes <= window.$2) {
@@ -62,6 +77,9 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildSmartGreetingBanner(Color accent, Color cardColor) {
+    final textColor = AppThemeController.effectiveText;
+    final subTextColor = AppThemeController.effectiveSubText;
+
     return ValueListenableBuilder<String>(
       valueListenable: AppThemeController.userName,
       builder: (context, savedName, _) {
@@ -89,7 +107,7 @@ class _HomeScreenState extends State<HomeScreen> {
             now.weekday == DateTime.friday && now.hour >= 6 && now.hour < 18;
 
         if (_isNearPrayerTime(now)) {
-          headline = 'لا يلهيك المسلسلات عن الصلاة$callName';
+          headline = 'لا يلهيك المشغل عن الصلاة$callName';
           subline = 'حان الآن موعد الصلاة، بادر إليها في وقتها';
           icon = Icons.mosque_rounded;
         } else if (isAfterMidnight) {
@@ -146,8 +164,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     children: [
                       Text(
                         headline,
-                        style: const TextStyle(
-                          color: Colors.white,
+                        style: TextStyle(
+                          color: textColor,
                           fontWeight: FontWeight.bold,
                           fontSize: 14,
                         ),
@@ -158,8 +176,8 @@ class _HomeScreenState extends State<HomeScreen> {
                         child: Text(
                           subline,
                           key: ValueKey<String>(subline),
-                          style: const TextStyle(
-                            color: Colors.white70,
+                          style: TextStyle(
+                            color: subTextColor,
                             fontSize: 12,
                           ),
                         ),
@@ -194,12 +212,15 @@ class _HomeScreenState extends State<HomeScreen> {
     return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
   }
 
+  // فتح فوري للفيديو المضغوط فقط لمنع التأخير والتعليق
   Future<void> _openVideosList(
     BuildContext context,
     MediaProvider provider,
     List<AssetEntity> entities,
     int startIndex,
   ) async {
+    if (_isOpeningMedia) return;
+    _isOpeningMedia = true;
     try {
       final target = entities[startIndex];
       await provider.markVideoAsSeen(target.id);
@@ -210,36 +231,51 @@ class _HomeScreenState extends State<HomeScreen> {
         return;
       }
 
-      final queue = <PlayerQueueItem>[];
-      for (final item in entities) {
-        final f = await item.file;
-        if (f != null) {
-          queue.add(
-            PlayerQueueItem(
-              id: item.id,
-              title: item.title ?? 'Video',
-              filePath: f.path,
-            ),
-          );
+      final initialItem = PlayerQueueItem(
+        id: target.id,
+        title: target.title ?? 'Video',
+        filePath: targetFile.path,
+      );
+
+      Future<List<PlayerQueueItem>> buildQueueAsync() async {
+        final queue = <PlayerQueueItem>[];
+        for (final item in entities.take(80)) {
+          if (item.id == target.id) {
+            queue.add(initialItem);
+          } else {
+            final f = await item.file;
+            if (f != null) {
+              queue.add(
+                PlayerQueueItem(
+                  id: item.id,
+                  title: item.title ?? 'Video',
+                  filePath: f.path,
+                ),
+              );
+            }
+          }
         }
+        return queue;
       }
 
-      final resolvedIndex = queue.indexWhere((q) => q.id == target.id);
       if (!context.mounted) return;
-      Navigator.push(
+      await Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => PlayerScreen(
             filePath: targetFile.path,
             title: target.title ?? 'Media',
             mediaId: target.id,
-            playlist: queue,
-            initialIndex: resolvedIndex >= 0 ? resolvedIndex : 0,
+            playlist: [initialItem],
+            initialIndex: 0,
+            asyncPlaylistLoader: buildQueueAsync,
           ),
         ),
       );
     } catch (e, st) {
       globalCrashNotifier.value = 'OPEN VIDEO QUEUE ERROR:\n$e\n\n$st';
+    } finally {
+      _isOpeningMedia = false;
     }
   }
 
@@ -248,16 +284,14 @@ class _HomeScreenState extends State<HomeScreen> {
     MediaProvider provider,
     AssetEntity audio,
   ) async {
+    if (_isOpeningMedia) return;
+    _isOpeningMedia = true;
     try {
       await provider.markVideoAsSeen(audio.id);
       final file = await audio.file;
-      if (file == null) {
-        globalCrashNotifier.value =
-            'AUDIO FILE NULL ERROR: Could not resolve file for ${audio.title} (${audio.id})';
-        return;
-      }
+      if (file == null) return;
       if (!context.mounted) return;
-      Navigator.push(
+      await Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => PlayerScreen(
@@ -269,12 +303,30 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     } catch (e, st) {
       globalCrashNotifier.value = 'OPEN AUDIO ERROR:\n$e\n\n$st';
+    } finally {
+      _isOpeningMedia = false;
+    }
+  }
+
+  Future<void> _shareVideoFile(String path, String title) async {
+    try {
+      await _shareChannel.invokeMethod('shareFile', {
+        'path': path,
+        'title': title,
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذرت المشاركة: $e')),
+        );
+      }
     }
   }
 
   void _showSortMenu(BuildContext context, MediaProvider provider) {
     final accent = AppThemeController.activeTheme.value.primaryColor;
-    final cardColor = AppThemeController.activeTheme.value.surfaceColor;
+    final cardColor = AppThemeController.effectiveSurface;
+    final textColor = AppThemeController.effectiveText;
 
     showModalBottomSheet(
       context: context,
@@ -290,10 +342,10 @@ class _HomeScreenState extends State<HomeScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
+                Text(
                   'Sort By',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: textColor,
                     fontSize: 16,
                     fontWeight: FontWeight.bold,
                   ),
@@ -340,12 +392,15 @@ class _HomeScreenState extends State<HomeScreen> {
     required Color accent,
   }) {
     final isSelected = provider.sortOption == option;
+    final textColor = AppThemeController.effectiveText;
+    final subTextColor = AppThemeController.effectiveSubText;
+
     return ListTile(
-      leading: Icon(icon, color: isSelected ? accent : Colors.white60),
+      leading: Icon(icon, color: isSelected ? accent : subTextColor),
       title: Text(
         label,
         style: TextStyle(
-          color: isSelected ? Colors.white : Colors.white70,
+          color: isSelected ? textColor : subTextColor,
           fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
         ),
       ),
@@ -372,7 +427,8 @@ class _HomeScreenState extends State<HomeScreen> {
   ) async {
     final video = list[index];
     final accent = AppThemeController.activeTheme.value.primaryColor;
-    final cardColor = AppThemeController.activeTheme.value.surfaceColor;
+    final cardColor = AppThemeController.effectiveSurface;
+    final textColor = AppThemeController.effectiveText;
 
     File? resolvedFile;
     int sizeBytes = 0;
@@ -381,9 +437,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (resolvedFile != null && await resolvedFile.exists()) {
         sizeBytes = await resolvedFile.length();
       }
-    } catch (e) {
-      globalCrashNotifier.value = 'READ VIDEO PROPERTIES ERROR:\n$e';
-    }
+    } catch (_) {}
 
     if (!context.mounted) return;
     showModalBottomSheet(
@@ -403,8 +457,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   video.title ?? 'Video Options',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: textColor,
                     fontWeight: FontWeight.bold,
                     fontSize: 15,
                   ),
@@ -412,18 +466,30 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 12),
                 ListTile(
                   leading: Icon(Icons.play_circle_fill_rounded, color: accent),
-                  title: const Text('Play Video',
-                      style: TextStyle(color: Colors.white)),
+                  title:
+                      Text('Play Video', style: TextStyle(color: textColor)),
                   onTap: () {
                     Navigator.pop(ctx);
                     _openVideosList(context, provider, list, index);
                   },
                 ),
                 ListTile(
+                  leading: Icon(Icons.share_rounded, color: accent),
+                  title: Text('Share Video (مشاركة)',
+                      style: TextStyle(color: textColor)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    if (resolvedFile != null) {
+                      _shareVideoFile(
+                          resolvedFile.path, video.title ?? 'Video');
+                    }
+                  },
+                ),
+                ListTile(
                   leading: Icon(Icons.drive_file_rename_outline_rounded,
                       color: accent),
-                  title: const Text('Rename File',
-                      style: TextStyle(color: Colors.white)),
+                  title:
+                      Text('Rename File', style: TextStyle(color: textColor)),
                   onTap: () {
                     Navigator.pop(ctx);
                     if (resolvedFile != null) {
@@ -433,8 +499,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 ListTile(
                   leading: Icon(Icons.info_outline_rounded, color: accent),
-                  title: const Text('Properties & Path',
-                      style: TextStyle(color: Colors.white)),
+                  title: Text('Properties & Path',
+                      style: TextStyle(color: textColor)),
                   onTap: () {
                     Navigator.pop(ctx);
                     _showPropertiesDialog(
@@ -449,8 +515,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 ListTile(
                   leading: Icon(Icons.copy_rounded, color: accent),
-                  title: const Text('Copy File Path',
-                      style: TextStyle(color: Colors.white)),
+                  title: Text('Copy File Path',
+                      style: TextStyle(color: textColor)),
                   onTap: () {
                     Navigator.pop(ctx);
                     if (resolvedFile != null) {
@@ -477,25 +543,21 @@ class _HomeScreenState extends State<HomeScreen> {
     final oldName = file.path.split(Platform.pathSeparator).last;
     final controller = TextEditingController(text: oldName);
     final accent = AppThemeController.activeTheme.value.primaryColor;
+    final textColor = AppThemeController.effectiveText;
 
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: AppThemeController.activeTheme.value.surfaceColor,
-        title: const Text('Rename File', style: TextStyle(color: Colors.white)),
+        backgroundColor: AppThemeController.effectiveSurface,
+        title: Text('Rename File', style: TextStyle(color: textColor)),
         content: TextField(
           controller: controller,
-          style: const TextStyle(color: Colors.white),
-          decoration: const InputDecoration(
-            hintText: 'Enter new file name',
-            hintStyle: TextStyle(color: Colors.white38),
-          ),
+          style: TextStyle(color: textColor),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child:
-                const Text('Cancel', style: TextStyle(color: Colors.white60)),
+            child: const Text('Cancel'),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
@@ -530,12 +592,12 @@ class _HomeScreenState extends State<HomeScreen> {
     required String size,
   }) {
     final accent = AppThemeController.activeTheme.value.primaryColor;
+    final textColor = AppThemeController.effectiveText;
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: AppThemeController.activeTheme.value.surfaceColor,
-        title: const Text('Media Properties',
-            style: TextStyle(color: Colors.white)),
+        backgroundColor: AppThemeController.effectiveSurface,
+        title: Text('Media Properties', style: TextStyle(color: textColor)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -560,6 +622,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _propRow(String label, String value) {
+    final textColor = AppThemeController.effectiveText;
+    final subTextColor = AppThemeController.effectiveSubText;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: RichText(
@@ -567,15 +631,15 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             TextSpan(
               text: '$label ',
-              style: const TextStyle(
-                color: Colors.white60,
+              style: TextStyle(
+                color: subTextColor,
                 fontWeight: FontWeight.bold,
                 fontSize: 12,
               ),
             ),
             TextSpan(
               text: value,
-              style: const TextStyle(color: Colors.white, fontSize: 12),
+              style: TextStyle(color: textColor, fontSize: 12),
             ),
           ],
         ),
@@ -601,32 +665,27 @@ class _HomeScreenState extends State<HomeScreen> {
         roots.add(docsDir);
       }
 
-      if (roots.isEmpty) {
-        globalCrashNotifier.value =
-            'FILE EXPLORER ERROR: No accessible storage root directories found.';
-        return;
-      }
-
+      if (roots.isEmpty) return;
       if (!context.mounted) return;
       await showModalBottomSheet(
         context: context,
         isScrollControlled: true,
-        backgroundColor: AppThemeController.activeTheme.value.surfaceColor,
+        backgroundColor: AppThemeController.effectiveSurface,
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
         ),
         builder: (ctx) => _DeviceFileExplorerView(initialDir: roots.first),
       );
-    } catch (e, st) {
-      globalCrashNotifier.value = 'FILE EXPLORER INIT ERROR:\n$e\n\n$st';
-    }
+    } catch (_) {}
   }
 
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<MediaProvider>();
     final accent = AppThemeController.activeTheme.value.primaryColor;
-    final cardColor = AppThemeController.activeTheme.value.surfaceColor;
+    final cardColor = AppThemeController.effectiveSurface;
+    final textColor = AppThemeController.effectiveText;
+    final isDark = AppThemeController.isDarkMode.value;
 
     return Scaffold(
       appBar: AppBar(
@@ -634,10 +693,10 @@ class _HomeScreenState extends State<HomeScreen> {
             ? TextField(
                 controller: _searchController,
                 autofocus: true,
-                style: const TextStyle(color: Colors.white),
-                decoration: const InputDecoration(
+                style: TextStyle(color: textColor),
+                decoration: InputDecoration(
                   hintText: 'Search videos, folders, music...',
-                  hintStyle: TextStyle(color: Colors.white54),
+                  hintStyle: TextStyle(color: textColor.withValues(alpha: 0.5)),
                   border: InputBorder.none,
                 ),
                 onChanged: provider.setSearchQuery,
@@ -654,9 +713,10 @@ class _HomeScreenState extends State<HomeScreen> {
                         color: Colors.black, size: 20),
                   ),
                   const SizedBox(width: 10),
-                  const Text(
+                  Text(
                     'KAWLANI',
                     style: TextStyle(
+                      color: textColor,
                       fontWeight: FontWeight.w900,
                       letterSpacing: 1.2,
                     ),
@@ -682,6 +742,18 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
         actions: [
           if (_currentTab != 3) ...[
+            // زر الهلال والشمس (الوضع الليلي / النهاري) في الرئيسية
+            IconButton(
+              tooltip: isDark ? 'الوضع النهاري' : 'الوضع الليلي',
+              icon: Icon(
+                isDark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
+                color: isDark ? const Color(0xFFEAB308) : accent,
+              ),
+              onPressed: () async {
+                await AppThemeController.toggleDarkMode();
+                if (mounted) setState(() {});
+              },
+            ),
             IconButton(
               tooltip: 'File Explorer',
               icon: const Icon(Icons.folder_open_rounded),
@@ -699,17 +771,18 @@ class _HomeScreenState extends State<HomeScreen> {
                 });
               },
             ),
-            IconButton(
-              tooltip: 'Sort By (Date / Name / Size)',
-              icon: const Icon(Icons.sort_rounded),
-              onPressed: () => _showSortMenu(context, provider),
-            ),
             if (_currentTab == 0)
               IconButton(
                 icon: Icon(provider.isGridView
                     ? Icons.view_list_rounded
                     : Icons.grid_view_rounded),
                 onPressed: provider.toggleGridView,
+              )
+            else
+              IconButton(
+                tooltip: 'Sort By',
+                icon: const Icon(Icons.sort_rounded),
+                onPressed: () => _showSortMenu(context, provider),
               ),
           ],
         ],
@@ -767,18 +840,21 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildNewBadge(Color accent) {
+  Widget _buildRedNewBadge({bool overlay = false}) {
     return Container(
-      margin: const EdgeInsets.only(left: 6),
+      margin: overlay ? EdgeInsets.zero : const EdgeInsets.only(left: 6),
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
-        color: accent,
+        color: Colors.redAccent,
         borderRadius: BorderRadius.circular(5),
+        boxShadow: const [
+          BoxShadow(color: Colors.black45, blurRadius: 4),
+        ],
       ),
       child: const Text(
         'NEW',
         style: TextStyle(
-          color: Colors.black,
+          color: Colors.white,
           fontSize: 9,
           fontWeight: FontWeight.w900,
           letterSpacing: 0.5,
@@ -793,6 +869,7 @@ class _HomeScreenState extends State<HomeScreen> {
     required String durationText,
     required double progress,
     required Color accent,
+    bool isNew = false,
     AssetEntity? entity,
     double width = 122,
     double height = 70,
@@ -825,6 +902,12 @@ class _HomeScreenState extends State<HomeScreen> {
                   color: accent,
                   size: 32,
                 ),
+              ),
+            if (isNew)
+              Positioned(
+                top: 5,
+                left: 5,
+                child: _buildRedNewBadge(overlay: true),
               ),
             if (durationText.isNotEmpty)
               Positioned(
@@ -882,7 +965,8 @@ class _HomeScreenState extends State<HomeScreen> {
               Text(
                 provider.diagnosticLog,
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white70, fontSize: 12),
+                style: TextStyle(
+                    color: AppThemeController.effectiveSubText, fontSize: 12),
               ),
             ],
           ),
@@ -946,17 +1030,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     icon: const Icon(Icons.settings_rounded, size: 18),
                     label: const Text('App Permissions'),
                   ),
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      Clipboard.setData(ClipboardData(text: errText));
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                            content: Text('Error copied to clipboard')),
-                      );
-                    },
-                    icon: const Icon(Icons.copy_rounded, size: 18),
-                    label: const Text('Copy Error'),
-                  ),
                 ],
               ),
             ],
@@ -973,6 +1046,8 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildFoldersTab(
       MediaProvider provider, Color accent, Color cardColor) {
     final folders = provider.filteredFolders;
+    final textColor = AppThemeController.effectiveText;
+    final subTextColor = AppThemeController.effectiveSubText;
 
     return RefreshIndicator(
       color: accent,
@@ -982,14 +1057,15 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           _buildSmartGreetingBanner(accent, cardColor),
           if (provider.recentlyWatched.isNotEmpty) ...[
-            const Row(
+            Row(
               children: [
-                Icon(Icons.history_rounded, color: Color(0xFFEAB308), size: 18),
-                SizedBox(width: 8),
+                const Icon(Icons.history_rounded,
+                    color: Color(0xFFEAB308), size: 18),
+                const SizedBox(width: 8),
                 Text(
                   'Recently Watched',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: textColor,
                     fontWeight: FontWeight.bold,
                     fontSize: 15,
                   ),
@@ -1051,8 +1127,8 @@ class _HomeScreenState extends State<HomeScreen> {
                               item.title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Colors.white,
+                              style: TextStyle(
+                                color: textColor,
                                 fontWeight: FontWeight.w600,
                                 fontSize: 12,
                               ),
@@ -1072,8 +1148,8 @@ class _HomeScreenState extends State<HomeScreen> {
             children: [
               Text(
                 '${folders.length} Folders',
-                style: const TextStyle(
-                  color: Colors.white60,
+                style: TextStyle(
+                  color: subTextColor,
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                 ),
@@ -1098,12 +1174,16 @@ class _HomeScreenState extends State<HomeScreen> {
                 crossAxisCount: 2,
                 crossAxisSpacing: 12,
                 mainAxisSpacing: 12,
-                childAspectRatio: 1.3,
+                childAspectRatio: 1.22,
               ),
               itemBuilder: (context, index) {
                 final folder = folders[index];
                 final count = provider.folderCounts[folder.id] ?? 0;
                 final isNew = provider.folderHasNewVideos[folder.id] ?? false;
+                final subLocation = provider.folderSubtitles[folder.id] ?? '';
+                final cat = provider.folderCategories[folder.id] ??
+                    FolderCategory.standard;
+
                 return InkWell(
                   onTap: () => Navigator.push(
                     context,
@@ -1119,8 +1199,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(
                         color: isNew
-                            ? accent.withValues(alpha: 0.5)
-                            : Colors.white10,
+                            ? Colors.redAccent.withValues(alpha: 0.6)
+                            : accent.withValues(alpha: 0.14),
                       ),
                     ),
                     child: Column(
@@ -1130,8 +1210,8 @@ class _HomeScreenState extends State<HomeScreen> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Icon(Icons.folder_rounded, color: accent, size: 34),
-                            if (isNew) _buildNewBadge(accent),
+                            Icon(_iconForFolder(cat), color: accent, size: 32),
+                            if (isNew) _buildRedNewBadge(),
                           ],
                         ),
                         const SizedBox(height: 8),
@@ -1139,14 +1219,19 @@ class _HomeScreenState extends State<HomeScreen> {
                           folder.name,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              fontWeight: FontWeight.bold, fontSize: 15),
+                          style: TextStyle(
+                              color: textColor,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 15),
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          '$count videos',
-                          style: const TextStyle(
-                              color: Colors.white54, fontSize: 12),
+                          subLocation.isNotEmpty
+                              ? '$count videos • $subLocation'
+                              : '$count videos',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: subTextColor, fontSize: 11),
                         ),
                       ],
                     ),
@@ -1164,6 +1249,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 final folder = folders[index];
                 final count = provider.folderCounts[folder.id] ?? 0;
                 final isNew = provider.folderHasNewVideos[folder.id] ?? false;
+                final subLocation = provider.folderSubtitles[folder.id] ?? '';
+                final cat = provider.folderCategories[folder.id] ??
+                    FolderCategory.standard;
+
                 return InkWell(
                   onTap: () => Navigator.push(
                     context,
@@ -1178,6 +1267,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     decoration: BoxDecoration(
                       color: cardColor,
                       borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: isNew
+                            ? Colors.redAccent.withValues(alpha: 0.55)
+                            : accent.withValues(alpha: 0.12),
+                      ),
                     ),
                     child: Row(
                       children: [
@@ -1185,11 +1279,11 @@ class _HomeScreenState extends State<HomeScreen> {
                           width: 48,
                           height: 48,
                           decoration: BoxDecoration(
-                            color: Colors.white10,
+                            color: accent.withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(12),
                           ),
-                          child: Icon(Icons.folder_rounded,
-                              color: accent, size: 30),
+                          child: Icon(_iconForFolder(cat),
+                              color: accent, size: 28),
                         ),
                         const SizedBox(width: 14),
                         Expanded(
@@ -1203,27 +1297,30 @@ class _HomeScreenState extends State<HomeScreen> {
                                       folder.name,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: Colors.white,
+                                      style: TextStyle(
+                                        color: textColor,
                                         fontWeight: FontWeight.bold,
                                         fontSize: 16,
                                       ),
                                     ),
                                   ),
-                                  if (isNew) _buildNewBadge(accent),
+                                  if (isNew) _buildRedNewBadge(),
                                 ],
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                '$count videos',
-                                style: const TextStyle(
-                                    color: Colors.white54, fontSize: 12),
+                                subLocation.isNotEmpty
+                                    ? '$count videos • $subLocation'
+                                    : '$count videos',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                    color: subTextColor, fontSize: 12),
                               ),
                             ],
                           ),
                         ),
-                        const Icon(Icons.chevron_right_rounded,
-                            color: Colors.white38),
+                        Icon(Icons.chevron_right_rounded, color: subTextColor),
                       ],
                     ),
                   ),
@@ -1238,6 +1335,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildVideosTab(
       MediaProvider provider, Color accent, Color cardColor) {
     final videos = provider.filteredVideos;
+    final textColor = AppThemeController.effectiveText;
+    final subTextColor = AppThemeController.effectiveSubText;
+
     return ListView.separated(
       padding: const EdgeInsets.all(16),
       itemCount: videos.length,
@@ -1261,7 +1361,9 @@ class _HomeScreenState extends State<HomeScreen> {
               color: cardColor,
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: isNew ? accent.withValues(alpha: 0.4) : Colors.white10,
+                color: isNew
+                    ? Colors.redAccent.withValues(alpha: 0.5)
+                    : accent.withValues(alpha: 0.12),
               ),
             ),
             child: Row(
@@ -1272,6 +1374,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   durationText: _formatDuration(video.duration),
                   progress: progress,
                   accent: accent,
+                  isNew: isNew,
                   entity: video,
                 ),
                 const SizedBox(width: 12),
@@ -1279,35 +1382,26 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              video.title ?? 'Untitled Video',
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.w600,
-                                fontSize: 14,
-                              ),
-                            ),
-                          ),
-                          if (isNew) _buildNewBadge(accent),
-                        ],
+                      Text(
+                        video.title ?? 'Untitled Video',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: textColor,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 14,
+                        ),
                       ),
                       const SizedBox(height: 6),
                       Text(
                         '${video.width}x${video.height}',
-                        style: const TextStyle(
-                            color: Colors.white54, fontSize: 12),
+                        style: TextStyle(color: subTextColor, fontSize: 12),
                       ),
                     ],
                   ),
                 ),
                 IconButton(
-                  icon: const Icon(Icons.more_vert_rounded,
-                      color: Colors.white60),
+                  icon: Icon(Icons.more_vert_rounded, color: subTextColor),
                   onPressed: () =>
                       _showVideoActionsSheet(context, provider, videos, index),
                 ),
@@ -1322,6 +1416,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildMusicTab(
       MediaProvider provider, Color accent, Color cardColor) {
     final audios = provider.filteredAudios;
+    final textColor = AppThemeController.effectiveText;
+    final subTextColor = AppThemeController.effectiveSubText;
+
     return ListView.separated(
       padding: const EdgeInsets.all(16),
       itemCount: audios.length,
@@ -1346,11 +1443,11 @@ class _HomeScreenState extends State<HomeScreen> {
             audio.title ?? 'Audio Track',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: Colors.white, fontSize: 14),
+            style: TextStyle(color: textColor, fontSize: 14),
           ),
           subtitle: Text(
             _formatDuration(audio.duration),
-            style: const TextStyle(color: Colors.white54, fontSize: 12),
+            style: TextStyle(color: subTextColor, fontSize: 12),
           ),
           trailing: Icon(Icons.play_arrow_rounded, color: accent),
         );
@@ -1442,6 +1539,7 @@ class _DeviceFileExplorerViewState extends State<_DeviceFileExplorerView> {
   @override
   Widget build(BuildContext context) {
     final accent = AppThemeController.activeTheme.value.primaryColor;
+    final textColor = AppThemeController.effectiveText;
     return DraggableScrollableSheet(
       initialChildSize: 0.82,
       minChildSize: 0.45,
@@ -1468,21 +1566,21 @@ class _DeviceFileExplorerViewState extends State<_DeviceFileExplorerView> {
                       _currentDir.path,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
+                      style: TextStyle(
+                        color: textColor,
                         fontWeight: FontWeight.bold,
                         fontSize: 13,
                       ),
                     ),
                   ),
                   IconButton(
-                    icon: const Icon(Icons.close_rounded, color: Colors.white70),
+                    icon: Icon(Icons.close_rounded, color: textColor),
                     onPressed: () => Navigator.pop(ctx),
                   ),
                 ],
               ),
             ),
-            const Divider(height: 1, color: Colors.white12),
+            const Divider(height: 1),
             Expanded(
               child: _loading
                   ? Center(child: CircularProgressIndicator(color: accent))
@@ -1507,34 +1605,26 @@ class _DeviceFileExplorerViewState extends State<_DeviceFileExplorerView> {
                                 entity.path.split(Platform.pathSeparator).last;
                             if (entity is Directory) {
                               return ListTile(
-                                tileColor: Colors.black26,
                                 shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(10)),
-                                leading: Icon(Icons.folder_rounded,
-                                    color: accent),
+                                leading:
+                                    Icon(Icons.folder_rounded, color: accent),
                                 title: Text(name,
-                                    style:
-                                        const TextStyle(color: Colors.white)),
+                                    style: TextStyle(color: textColor)),
                                 trailing: const Icon(
                                     Icons.chevron_right_rounded,
-                                    color: Colors.white38),
+                                    color: Colors.grey),
                                 onTap: () => _loadDirectory(entity),
                               );
                             }
                             return ListTile(
-                              tileColor: Colors.black38,
                               shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(10)),
                               leading: const Icon(
                                   Icons.play_circle_fill_rounded,
                                   color: Color(0xFFEAB308)),
                               title: Text(name,
-                                  style: const TextStyle(color: Colors.white)),
-                              subtitle: Text(entity.path,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                      color: Colors.white38, fontSize: 11)),
+                                  style: TextStyle(color: textColor)),
                               onTap: () {
                                 Navigator.pop(ctx);
                                 Navigator.push(
