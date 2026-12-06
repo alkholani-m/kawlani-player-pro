@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../core/services/app_lock_service.dart';
 import '../main.dart';
+import '../widgets/pattern_lock_pad.dart';
 
 class AppThemePreset {
   final String id;
@@ -255,8 +256,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   void _showPatternSetupDialog() {
-    final selectedNodes = <int>[];
-    String? errorMsg;
+    String? firstPattern;
+    String instruction = 'ارسم النقش الجديد (4 نقاط على الأقل)';
+    bool isError = false;
 
     showDialog(
       context: context,
@@ -267,109 +269,65 @@ class _SettingsScreenState extends State<SettingsScreen> {
             return AlertDialog(
               backgroundColor: AppThemeController.activeTheme.value.surfaceColor,
               title: const Text(
-                'Set Pattern Lock (4+ Dots)',
+                'تعيين قفل النقش',
+                textAlign: TextAlign.center,
                 style: TextStyle(color: Colors.white, fontSize: 16),
               ),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    selectedNodes.isEmpty
-                        ? 'Tap at least 4 dots in order'
-                        : 'Pattern: ${selectedNodes.join(' → ')}',
-                    style: const TextStyle(color: Colors.white70, fontSize: 12),
+                    instruction,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: isError ? Colors.redAccent : Colors.white70,
+                      fontSize: 13,
+                    ),
                   ),
-                  if (errorMsg != null) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      errorMsg!,
-                      style: const TextStyle(
-                          color: Colors.redAccent, fontSize: 12),
-                    ),
-                  ],
                   const SizedBox(height: 16),
-                  SizedBox(
-                    width: 210,
-                    height: 210,
-                    child: GridView.builder(
-                      physics: const NeverScrollableScrollPhysics(),
-                      itemCount: 9,
-                      gridDelegate:
-                          const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 3,
-                        crossAxisSpacing: 16,
-                        mainAxisSpacing: 16,
-                      ),
-                      itemBuilder: (_, idx) {
-                        final nodeNumber = idx + 1;
-                        final isPicked = selectedNodes.contains(nodeNumber);
-                        return InkWell(
-                          customBorder: const CircleBorder(),
-                          onTap: () {
-                            setDialogState(() {
-                              errorMsg = null;
-                              if (!isPicked) {
-                                selectedNodes.add(nodeNumber);
-                              }
-                            });
-                          },
-                          child: Container(
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: isPicked
-                                  ? accent.withValues(alpha: 0.25)
-                                  : Colors.white10,
-                              border: Border.all(
-                                color: isPicked ? accent : Colors.white30,
-                                width: isPicked ? 2.5 : 1.5,
-                              ),
-                            ),
-                            child: Center(
-                              child: Text(
-                                '$nodeNumber',
-                                style: TextStyle(
-                                  color: isPicked ? accent : Colors.white70,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          ),
+                  PatternLockPad(
+                    accentColor: accent,
+                    isError: isError,
+                    onPatternCompleted: (dots) async {
+                      if (dots.length < 4) {
+                        setDialogState(() {
+                          isError = true;
+                          instruction = 'يجب توصيل 4 نقاط على الأقل';
+                        });
+                        return;
+                      }
+                      final seq = dots.join('-');
+                      if (firstPattern == null) {
+                        setDialogState(() {
+                          firstPattern = seq;
+                          isError = false;
+                          instruction = 'أعد رسم النقش للتأكيد';
+                        });
+                      } else if (firstPattern != seq) {
+                        setDialogState(() {
+                          firstPattern = null;
+                          isError = true;
+                          instruction = 'النقش غير متطابق، ارسمه من جديد';
+                        });
+                      } else {
+                        await AppThemeController.savePattern(seq);
+                        if (!ctx.mounted) return;
+                        setState(() => _isPatternLocked = true);
+                        Navigator.pop(ctx);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                              content: Text('تم حفظ قفل النقش بنجاح')),
                         );
-                      },
-                    ),
+                      }
+                    },
                   ),
                 ],
               ),
               actions: [
                 TextButton(
-                  onPressed: () =>
-                      setDialogState(() => selectedNodes.clear()),
-                  child: const Text('Clear',
-                      style: TextStyle(color: Colors.white60)),
-                ),
-                TextButton(
                   onPressed: () => Navigator.pop(ctx),
-                  child: const Text('Cancel',
+                  child: const Text('إلغاء',
                       style: TextStyle(color: Colors.white60)),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: accent,
-                    foregroundColor: Colors.black,
-                  ),
-                  onPressed: () async {
-                    if (selectedNodes.length < 4) {
-                      setDialogState(
-                          () => errorMsg = 'Select at least 4 dots.');
-                      return;
-                    }
-                    await AppThemeController.savePattern(
-                        selectedNodes.join('-'));
-                    if (!ctx.mounted) return;
-                    setState(() => _isPatternLocked = true);
-                    Navigator.pop(ctx);
-                  },
-                  child: const Text('Save Pattern'),
                 ),
               ],
             );
