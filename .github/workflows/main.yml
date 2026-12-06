@@ -27,17 +27,15 @@ jobs:
       - name: Decode Release Keystore (if configured)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > android/app/kawlani-release-key.jks
-            CLEAN_ALIAS=$(printf '%s' "$KEY_ALIAS" | tr -d '\r\n ')
             CLEAN_STORE_PASS=$(printf '%s' "$STORE_PASSWORD" | tr -d '\r\n')
             CLEAN_KEY_PASS=$(printf '%s' "$KEY_PASSWORD" | tr -d '\r\n')
-            printf "storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=kawlani-release-key.jks\n" \
-              "$CLEAN_STORE_PASS" "$CLEAN_KEY_PASS" "$CLEAN_ALIAS" > android/key.properties
+            printf "storePassword=%s\nkeyPassword=%s\nkeyAlias=kawlani_key\nstoreFile=kawlani-release-key.jks\n" \
+              "$CLEAN_STORE_PASS" "$CLEAN_KEY_PASS" > android/key.properties
           fi
 
       - name: Get Flutter dependencies
