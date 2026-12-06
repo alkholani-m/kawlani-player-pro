@@ -1,5 +1,6 @@
 package com.alkawlani.kawlani_player
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -9,10 +10,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.media.MediaMetadata
 import android.media.MediaMetadataRetriever
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.os.Build
 import android.util.Rational
-import androidx.core.app.NotificationCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -24,10 +28,11 @@ class MainActivity : FlutterActivity() {
     private val notificationId = 7071
 
     private var methodChannel: MethodChannel? = null
+    private var mediaSession: MediaSession? = null
     private var currentTitle: String = "KAWLANI Player"
     private var currentPath: String? = null
     private var currentThumb: Bitmap? = null
-    private var accentColor: Int = 0xFF10B981.toInt()
+    private var dominantColor: Int = 0xFF10B981.toInt()
     private var isLooping: Boolean = false
     private var autoContinue: Boolean = true
     private var isPlaying: Boolean = true
@@ -83,6 +88,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         createNotificationChannel()
+        initMediaSession()
         registerMediaReceiver()
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, pipChannelName)
@@ -113,14 +119,17 @@ class MainActivity : FlutterActivity() {
                     "startBackgroundAudio", "updateNotification" -> {
                         val args = call.arguments as? Map<*, *>
                         currentTitle = (args?.get("title") as? String) ?: "KAWLANI Player"
+                        val colorNum = args?.get("accentColor") as? Number
+                        if (colorNum != null && currentThumb == null) {
+                            dominantColor = colorNum.toInt()
+                        }
                         val newPath = args?.get("path") as? String
                         if (!newPath.isNullOrEmpty() && newPath != currentPath) {
                             currentPath = newPath
                             currentThumb = extractVideoThumbnail(newPath)
-                        }
-                        val colorNum = args?.get("accentColor") as? Number
-                        if (colorNum != null) {
-                            accentColor = colorNum.toInt()
+                            currentThumb?.let { bmp ->
+                                dominantColor = extractDominantColor(bmp)
+                            }
                         }
                         isLooping = (args?.get("loop") as? Boolean) ?: isLooping
                         autoContinue = (args?.get("autoContinue") as? Boolean) ?: autoContinue
@@ -140,6 +149,33 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun initMediaSession() {
+        mediaSession = MediaSession(this, "KawlaniPlayerSession").apply {
+            isActive = true
+            setCallback(object : MediaSession.Callback() {
+                override fun onPlay() {
+                    isPlaying = true
+                    methodChannel?.invokeMethod("onNotificationTogglePlay", true)
+                    showMediaNotification()
+                }
+
+                override fun onPause() {
+                    isPlaying = false
+                    methodChannel?.invokeMethod("onNotificationTogglePlay", false)
+                    showMediaNotification()
+                }
+
+                override fun onSkipToNext() {
+                    methodChannel?.invokeMethod("onNotificationNext", null)
+                }
+
+                override fun onSkipToPrevious() {
+                    methodChannel?.invokeMethod("onNotificationPrevious", null)
+                }
+            })
+        }
+    }
+
     private fun extractVideoThumbnail(path: String): Bitmap? {
         val retriever = MediaMetadataRetriever()
         return try {
@@ -154,14 +190,41 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun extractDominantColor(bitmap: Bitmap): Int {
+        return try {
+            val scaled = Bitmap.createScaledBitmap(bitmap, 16, 16, true)
+            var rSum = 0L
+            var gSum = 0L
+            var bSum = 0L
+            var count = 0L
+            for (x in 0 until scaled.width) {
+                for (y in 0 until scaled.height) {
+                    val pixel = scaled.getPixel(x, y)
+                    rSum += Color.red(pixel)
+                    gSum += Color.green(pixel)
+                    bSum += Color.blue(pixel)
+                    count++
+                }
+            }
+            if (count == 0L) return dominantColor
+            val r = ((rSum / count) * 0.72).toInt().coerceIn(25, 210)
+            val g = ((gSum / count) * 0.72).toInt().coerceIn(25, 210)
+            val b = ((bSum / count) * 0.72).toInt().coerceIn(25, 210)
+            Color.rgb(r, g, b)
+        } catch (_: Exception) {
+            dominantColor
+        }
+    }
+
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 channelId,
-                "KAWLANI Background Audio",
+                "KAWLANI Background Media",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Background playback controls for KAWLANI Player"
+                description = "Media playback controls for KAWLANI Player"
+                setShowBadge(false)
             }
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(channel)
@@ -205,25 +268,86 @@ class MainActivity : FlutterActivity() {
             else -> "⏹"
         }
 
-        val builder = NotificationCompat.Builder(this, channelId)
+        val stateBuilder = PlaybackState.Builder()
+            .setActions(
+                PlaybackState.ACTION_PLAY or
+                    PlaybackState.ACTION_PAUSE or
+                    PlaybackState.ACTION_PLAY_PAUSE or
+                    PlaybackState.ACTION_SKIP_TO_NEXT or
+                    PlaybackState.ACTION_SKIP_TO_PREVIOUS
+            )
+            .setState(
+                if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
+                PlaybackState.PLAYBACK_POSITION_UNKNOWN,
+                if (isPlaying) 1.0f else 0.0f
+            )
+        mediaSession?.setPlaybackState(stateBuilder.build())
+
+        val metaBuilder = MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, "KAWLANI Player")
+        if (currentThumb != null) {
+            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, currentThumb)
+        }
+        mediaSession?.setMetadata(metaBuilder.build())
+
+        val mediaStyle = Notification.MediaStyle()
+            .setMediaSession(mediaSession?.sessionToken)
+            .setShowActionsInCompactView(0, 1, 2, 3)
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, channelId)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+
+        builder
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(currentTitle)
             .setContentText("KAWLANI Player")
             .setContentIntent(contentPending)
-            .setColor(accentColor)
+            .setColor(dominantColor)
             .setColorized(true)
             .setOngoing(isPlaying)
             .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .addAction(android.R.drawable.ic_media_previous, "⏮", pendingAction(ACTION_PREV, 1))
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setStyle(mediaStyle)
             .addAction(
-                if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-                if (isPlaying) "⏸" else "▶",
-                pendingAction(ACTION_TOGGLE_PLAY, 2)
+                Notification.Action.Builder(
+                    android.R.drawable.ic_media_previous,
+                    "⏮",
+                    pendingAction(ACTION_PREV, 1)
+                ).build()
             )
-            .addAction(android.R.drawable.ic_media_next, "⏭", pendingAction(ACTION_NEXT, 3))
-            .addAction(android.R.drawable.ic_menu_rotate, modeSymbol, pendingAction(ACTION_CYCLE_MODE, 4))
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "✕", pendingAction(ACTION_CLOSE, 5))
+            .addAction(
+                Notification.Action.Builder(
+                    if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                    if (isPlaying) "⏸" else "▶",
+                    pendingAction(ACTION_TOGGLE_PLAY, 2)
+                ).build()
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    android.R.drawable.ic_media_next,
+                    "⏭",
+                    pendingAction(ACTION_NEXT, 3)
+                ).build()
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    android.R.drawable.ic_menu_rotate,
+                    modeSymbol,
+                    pendingAction(ACTION_CYCLE_MODE, 4)
+                ).build()
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    android.R.drawable.ic_menu_close_clear_cancel,
+                    "✕",
+                    pendingAction(ACTION_CLOSE, 5)
+                ).build()
+            )
 
         if (currentThumb != null) {
             builder.setLargeIcon(currentThumb)
@@ -241,6 +365,7 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         try {
             unregisterReceiver(mediaActionReceiver)
+            mediaSession?.release()
         } catch (_: Exception) {}
         super.onDestroy()
     }

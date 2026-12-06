@@ -1,4 +1,7 @@
+import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:provider/provider.dart';
 import '../main.dart';
@@ -19,6 +22,8 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
   List<AssetEntity> _videos = [];
   bool _isLoading = true;
   String? _errorText;
+  MediaSortOption _localSortOption = MediaSortOption.date;
+  bool _localSortAsc = false;
 
   @override
   void initState() {
@@ -36,7 +41,7 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
       final count = await widget.folder.assetCountAsync;
       final list = await widget.folder.getAssetListPaged(
         page: 0,
-        size: count > 0 ? count : 200,
+        size: count > 0 ? count : 300,
       );
       if (!mounted) return;
       setState(() {
@@ -53,6 +58,104 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
     }
   }
 
+  List<AssetEntity> get _sortedVideos {
+    final list = List<AssetEntity>.from(_videos);
+    list.sort((a, b) {
+      switch (_localSortOption) {
+        case MediaSortOption.name:
+          final ta = (a.title ?? '').toLowerCase();
+          final tb = (b.title ?? '').toLowerCase();
+          return _localSortAsc ? ta.compareTo(tb) : tb.compareTo(ta);
+        case MediaSortOption.size:
+          final sa = a.width * a.height * a.duration;
+          final sb = b.width * b.height * b.duration;
+          return _localSortAsc ? sa.compareTo(sb) : sb.compareTo(sa);
+        case MediaSortOption.date:
+          final da = a.createDateSecond ?? 0;
+          final db = b.createDateSecond ?? 0;
+          return _localSortAsc ? da.compareTo(db) : db.compareTo(da);
+      }
+    });
+    return list;
+  }
+
+  void _showFolderSortMenu(Color accent, Color cardColor) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: cardColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Sort Videos By',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                _buildSortTile(ctx, MediaSortOption.date,
+                    Icons.access_time_rounded, 'Date Added', accent),
+                _buildSortTile(ctx, MediaSortOption.name,
+                    Icons.sort_by_alpha_rounded, 'Name (A - Z)', accent),
+                _buildSortTile(ctx, MediaSortOption.size,
+                    Icons.sd_storage_rounded, 'File Size', accent),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSortTile(
+    BuildContext ctx,
+    MediaSortOption option,
+    IconData icon,
+    String label,
+    Color accent,
+  ) {
+    final selected = _localSortOption == option;
+    return ListTile(
+      leading: Icon(icon, color: selected ? accent : Colors.white60),
+      title: Text(
+        label,
+        style: TextStyle(
+          color: selected ? Colors.white : Colors.white70,
+          fontWeight: selected ? FontWeight.bold : FontWeight.normal,
+        ),
+      ),
+      trailing: selected
+          ? Icon(
+              _localSortAsc
+                  ? Icons.arrow_upward_rounded
+                  : Icons.arrow_downward_rounded,
+              color: accent,
+            )
+          : null,
+      onTap: () {
+        setState(() {
+          if (_localSortOption == option) {
+            _localSortAsc = !_localSortAsc;
+          } else {
+            _localSortOption = option;
+            _localSortAsc = option == MediaSortOption.name;
+          }
+        });
+        Navigator.pop(ctx);
+      },
+    );
+  }
+
   String _formatDuration(int seconds) {
     final d = Duration(seconds: seconds);
     final h = d.inHours;
@@ -61,10 +164,10 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
     return h > 0 ? '$h:$m:$s' : '$m:$s';
   }
 
-  Future<void> _openVideoAt(int index) async {
+  Future<void> _openVideoAt(List<AssetEntity> list, int index) async {
     try {
       final provider = context.read<MediaProvider>();
-      final target = _videos[index];
+      final target = list[index];
       await provider.markVideoAsSeen(target.id, folderId: widget.folder.id);
 
       final targetFile = await target.file;
@@ -75,7 +178,7 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
       }
 
       final queue = <PlayerQueueItem>[];
-      for (final item in _videos) {
+      for (final item in list) {
         final f = await item.file;
         if (f != null) {
           queue.add(
@@ -107,26 +210,200 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
     }
   }
 
+  Future<void> _showFolderVideoOptions(
+    BuildContext context,
+    List<AssetEntity> list,
+    int index,
+  ) async {
+    final video = list[index];
+    final accent = AppThemeController.activeTheme.value.primaryColor;
+    final cardColor = AppThemeController.activeTheme.value.surfaceColor;
+
+    File? resolvedFile;
+    int sizeBytes = 0;
+    try {
+      resolvedFile = await video.file;
+      if (resolvedFile != null && await resolvedFile.exists()) {
+        sizeBytes = await resolvedFile.length();
+      }
+    } catch (e) {
+      globalCrashNotifier.value = 'READ VIDEO PROPERTIES ERROR:\n$e';
+    }
+
+    if (!context.mounted) return;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: cardColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  video.title ?? 'Video Options',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                ListTile(
+                  leading: Icon(Icons.play_circle_fill_rounded, color: accent),
+                  title: const Text('Play Video',
+                      style: TextStyle(color: Colors.white)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _openVideoAt(list, index);
+                  },
+                ),
+                ListTile(
+                  leading: Icon(Icons.drive_file_rename_outline_rounded,
+                      color: accent),
+                  title: const Text('Rename File',
+                      style: TextStyle(color: Colors.white)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    if (resolvedFile != null) {
+                      _renameFile(context, resolvedFile);
+                    }
+                  },
+                ),
+                ListTile(
+                  leading: Icon(Icons.info_outline_rounded, color: accent),
+                  title: const Text('Properties & Path',
+                      style: TextStyle(color: Colors.white)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    showDialog(
+                      context: context,
+                      builder: (dCtx) => AlertDialog(
+                        backgroundColor: cardColor,
+                        title: const Text('Video Properties',
+                            style: TextStyle(color: Colors.white)),
+                        content: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Name: ${video.title ?? "Video"}',
+                                style: const TextStyle(
+                                    color: Colors.white, fontSize: 12)),
+                            const SizedBox(height: 6),
+                            Text('Resolution: ${video.width}x${video.height}',
+                                style: const TextStyle(
+                                    color: Colors.white70, fontSize: 12)),
+                            const SizedBox(height: 6),
+                            Text(
+                                'Size: ${(sizeBytes / (1024 * 1024)).toStringAsFixed(2)} MB',
+                                style: const TextStyle(
+                                    color: Colors.white70, fontSize: 12)),
+                            const SizedBox(height: 6),
+                            Text('Path: ${resolvedFile?.path ?? "Unknown"}',
+                                style: const TextStyle(
+                                    color: Colors.white60, fontSize: 12)),
+                          ],
+                        ),
+                        actions: [
+                          ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                                backgroundColor: accent,
+                                foregroundColor: Colors.black),
+                            onPressed: () => Navigator.pop(dCtx),
+                            child: const Text('OK'),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+                ListTile(
+                  leading: Icon(Icons.copy_rounded, color: accent),
+                  title: const Text('Copy File Path',
+                      style: TextStyle(color: Colors.white)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    if (resolvedFile != null) {
+                      Clipboard.setData(ClipboardData(text: resolvedFile.path));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('File path copied')),
+                      );
+                    }
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _renameFile(BuildContext context, File file) {
+    final oldName = file.path.split(Platform.pathSeparator).last;
+    final controller = TextEditingController(text: oldName);
+    final accent = AppThemeController.activeTheme.value.primaryColor;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppThemeController.activeTheme.value.surfaceColor,
+        title: const Text('Rename File', style: TextStyle(color: Colors.white)),
+        content: TextField(
+          controller: controller,
+          style: const TextStyle(color: Colors.white),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child:
+                const Text('Cancel', style: TextStyle(color: Colors.white60)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+                backgroundColor: accent, foregroundColor: Colors.black),
+            onPressed: () async {
+              final newName = controller.text.trim();
+              if (newName.isEmpty || newName == oldName) return;
+              try {
+                final newPath =
+                    '${file.parent.path}${Platform.pathSeparator}$newName';
+                await file.rename(newPath);
+                if (ctx.mounted) Navigator.pop(ctx);
+                await _loadFolderVideos();
+              } catch (e, st) {
+                if (ctx.mounted) Navigator.pop(ctx);
+                globalCrashNotifier.value = 'RENAME FILE ERROR:\n$e\n\n$st';
+              }
+            },
+            child: const Text('Rename'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<MediaProvider>();
     final accent = AppThemeController.activeTheme.value.primaryColor;
     final cardColor = AppThemeController.activeTheme.value.surfaceColor;
+    final sortedList = _sortedVideos;
 
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.folder.name),
         actions: [
           IconButton(
-            tooltip: 'Mark all in folder as seen',
-            icon: Icon(Icons.done_all_rounded, color: accent),
-            onPressed: () async {
-              await provider.markFolderVideosAsSeen(
-                widget.folder.id,
-                _videos.map((v) => v.id).toList(),
-              );
-              if (mounted) setState(() {});
-            },
+            tooltip: 'Sort By (Date / Name / Size)',
+            icon: const Icon(Icons.sort_rounded),
+            onPressed: () => _showFolderSortMenu(accent, cardColor),
           ),
         ],
       ),
@@ -141,20 +418,35 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
                         const TextStyle(color: Colors.redAccent, fontSize: 12),
                   ),
                 )
-              : _videos.isEmpty
+              : sortedList.isEmpty
                   ? const Center(
                       child: Text('No videos in this folder',
                           style: TextStyle(color: Colors.white60)),
                     )
                   : ListView.separated(
                       padding: const EdgeInsets.all(16),
-                      itemCount: _videos.length,
+                      itemCount: sortedList.length,
                       separatorBuilder: (_, __) => const SizedBox(height: 12),
                       itemBuilder: (context, index) {
-                        final video = _videos[index];
+                        final video = sortedList[index];
                         final isNew = !provider.seenVideoIds.contains(video.id);
+                        final Uint8List? thumbBytes =
+                            provider.thumbnailCache[video.id];
+                        if (thumbBytes == null) {
+                          // تحميل تدريجي عند ظهور العنصر على الشاشة
+                          // ignore: unawaited_futures
+                          provider.getThumbnailForEntity(video);
+                        }
+                        final savedMatch = provider.recentlyWatched
+                            .where((r) => r.id == video.id);
+                        final progress = savedMatch.isNotEmpty
+                            ? savedMatch.first.progress
+                            : 0.0;
+
                         return InkWell(
-                          onTap: () => _openVideoAt(index),
+                          onTap: () => _openVideoAt(sortedList, index),
+                          onLongPress: () => _showFolderVideoOptions(
+                              context, sortedList, index),
                           borderRadius: BorderRadius.circular(12),
                           child: Container(
                             padding: const EdgeInsets.all(8),
@@ -169,39 +461,65 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
                             ),
                             child: Row(
                               children: [
-                                Container(
-                                  width: 112,
-                                  height: 64,
-                                  decoration: BoxDecoration(
-                                    color: Colors.black38,
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Stack(
-                                    alignment: Alignment.bottomRight,
-                                    children: [
-                                      Center(
-                                        child: Icon(
-                                            Icons.play_circle_fill_rounded,
-                                            color: accent,
-                                            size: 30),
-                                      ),
-                                      Container(
-                                        margin: const EdgeInsets.all(4),
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 5, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: Colors.black87,
-                                          borderRadius:
-                                              BorderRadius.circular(4),
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: Container(
+                                    width: 118,
+                                    height: 68,
+                                    color: Colors.black54,
+                                    child: Stack(
+                                      fit: StackFit.expand,
+                                      children: [
+                                        if (thumbBytes != null)
+                                          Image.memory(
+                                            thumbBytes,
+                                            fit: BoxFit.cover,
+                                            gaplessPlayback: true,
+                                          )
+                                        else
+                                          Center(
+                                            child: Icon(
+                                              Icons.play_circle_fill_rounded,
+                                              color: accent,
+                                              size: 30,
+                                            ),
+                                          ),
+                                        Positioned(
+                                          right: 4,
+                                          bottom: progress > 0 ? 7 : 4,
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 5, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: Colors.black87,
+                                              borderRadius:
+                                                  BorderRadius.circular(4),
+                                            ),
+                                            child: Text(
+                                              _formatDuration(video.duration),
+                                              style: const TextStyle(
+                                                  color: Colors.white,
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.bold),
+                                            ),
+                                          ),
                                         ),
-                                        child: Text(
-                                          _formatDuration(video.duration),
-                                          style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 10),
-                                        ),
-                                      ),
-                                    ],
+                                        if (progress > 0)
+                                          Positioned(
+                                            left: 0,
+                                            right: 0,
+                                            bottom: 0,
+                                            child: LinearProgressIndicator(
+                                              value: progress.clamp(0.0, 1.0),
+                                              minHeight: 3.5,
+                                              backgroundColor: Colors.white24,
+                                              valueColor:
+                                                  AlwaysStoppedAnimation<Color>(
+                                                      accent),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                                 const SizedBox(width: 12),
@@ -257,6 +575,12 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
                                       ),
                                     ],
                                   ),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.more_vert_rounded,
+                                      color: Colors.white60),
+                                  onPressed: () => _showFolderVideoOptions(
+                                      context, sortedList, index),
                                 ),
                               ],
                             ),
