@@ -1,5 +1,4 @@
 ﻿import 'dart:async';
-import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
@@ -8,6 +7,7 @@ import 'package:photo_manager/photo_manager.dart';
 import 'package:provider/provider.dart';
 import '../providers/media_provider.dart';
 import '../widgets/gesture_overlay.dart';
+import '../widgets/kawlani_snake_widgets.dart';
 import 'settings_screen.dart';
 
 enum PlayerRotationMode { autoRotate, landscape, portrait }
@@ -47,6 +47,7 @@ class PlayerScreen extends StatefulWidget {
   final String mediaId;
   final List<PlayerQueueItem> playlist;
   final int initialIndex;
+  final bool startInBackgroundAudio;
 
   const PlayerScreen({
     super.key,
@@ -55,6 +56,7 @@ class PlayerScreen extends StatefulWidget {
     required this.mediaId,
     this.playlist = const [],
     this.initialIndex = 0,
+    this.startInBackgroundAudio = false,
   });
 
   @override
@@ -62,7 +64,7 @@ class PlayerScreen extends StatefulWidget {
 }
 
 class _PlayerScreenState extends State<PlayerScreen>
-    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+    with WidgetsBindingObserver {
   static const _pipChannel = MethodChannel('com.alkawlani.kawlani_player/pip');
   static const _bgAudioChannel =
       MethodChannel('com.alkawlani.kawlani_player/background_audio');
@@ -71,7 +73,6 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   late final Player _player;
   late final VideoController _controller;
-  late final AnimationController _discSpinController;
   MediaProvider? _mediaProvider;
 
   late List<PlayerQueueItem> _queue;
@@ -83,6 +84,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _isLooping = false;
   bool _autoContinueNext = true;
   bool _backgroundAudioActive = false;
+  bool _isFirstFrameReady = false;
   bool _isMuted = false;
   bool _isExiting = false;
   bool _isDisposed = false;
@@ -125,10 +127,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations(DeviceOrientation.values);
 
-    _discSpinController = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 9),
-    );
+    _backgroundAudioActive = widget.startInBackgroundAudio;
 
     _bgAudioChannel.setMethodCallHandler(_handleNativeNotificationAction);
     _volumeChannel.setMethodCallHandler(_handleNativeVolumeEvent);
@@ -159,16 +158,22 @@ class _PlayerScreenState extends State<PlayerScreen>
         ),
       );
 
+      // الانتظار حتى استقرار أبعاد الفيديو لتفادي التمدد البصري المفاجئ عند الفتح
+      _player.stream.width.listen((w) {
+        if (!mounted || _isDisposed) return;
+        if ((w ?? 0) > 0 && !_isFirstFrameReady) {
+          setState(() => _isFirstFrameReady = true);
+        }
+      });
+
       _player.stream.playing.listen((playing) {
         if (_isDisposed) return;
-        if (playing && _backgroundAudioActive) {
-          if (!_discSpinController.isAnimating) {
-            _discSpinController.repeat();
-          }
-        } else {
-          if (_discSpinController.isAnimating) {
-            _discSpinController.stop();
-          }
+        if (playing && !_isFirstFrameReady) {
+          Future<void>.delayed(const Duration(milliseconds: 120), () {
+            if (mounted && !_isDisposed && !_isFirstFrameReady) {
+              setState(() => _isFirstFrameReady = true);
+            }
+          });
         }
         if (_backgroundAudioActive) {
           _syncBackgroundNotification();
@@ -203,7 +208,6 @@ class _PlayerScreenState extends State<PlayerScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (_isDisposed || _isExiting) return;
-    // عند إطفاء الشاشة أو الخروج من التطبيق أثناء التشغيل، فعّل خدمة الخلفية تلقائياً حتى لا ينقطع الصوت
     if ((state == AppLifecycleState.paused ||
             state == AppLifecycleState.inactive) &&
         _player.state.playing &&
@@ -295,16 +299,46 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
+  // عند الخروج من الشاشة: إذا كان وضع الصوت في الخلفية مفعّلاً، ينقل التشغيل فوراً للمحرك الخلفي المستقل
   Future<void> _exitPlayerSmoothly() async {
     if (_isExiting) return;
     _isExiting = true;
     _saveProgress();
 
+    final currentPosMs = _player.state.position.inMilliseconds;
+    final wasPlaying = _player.state.playing;
+    final keepPlayingInBg = _backgroundAudioActive && wasPlaying;
+
     try {
       await _player.pause();
     } catch (_) {}
+
+    if (keepPlayingInBg && _mediaProvider != null) {
+      final bgQueue = _queue
+          .map(
+            (q) => BgAudioQueueItem(
+              id: q.id,
+              title: q.title,
+              filePath: q.filePath,
+              asset: q.asset,
+            ),
+          )
+          .toList();
+      // ignore: unawaited_futures
+      _mediaProvider!.startIndependentBackgroundAudio(
+        filePath: _activeResolvedPath,
+        title: _currentTitle,
+        mediaId: _currentId,
+        queue: bgQueue,
+        startIndex: _currentIndex,
+        initialPositionMs: currentPosMs,
+        isLooping: _isLooping,
+        autoContinue: _autoContinueNext,
+      );
+    }
+
     await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-    await Future<void>.delayed(const Duration(milliseconds: 70));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
 
     if (mounted) {
       Navigator.of(context).pop();
@@ -315,6 +349,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (_isDisposed) return;
     try {
       _playerError = null;
+      _isFirstFrameReady = false;
       final item = _queue[_currentIndex];
       final resolved = await item.resolvePath(_mediaProvider);
       if (resolved == null || resolved.isEmpty || _isDisposed) {
@@ -324,6 +359,11 @@ class _PlayerScreenState extends State<PlayerScreen>
         return;
       }
       _activeResolvedPath = resolved;
+
+      // إيقاف أي صوت خلفي مستقل سابق عند فتح فيديو جديد
+      if (_mediaProvider?.bgAudioActive == true) {
+        await _mediaProvider!.stopIndependentBackgroundAudio();
+      }
 
       await MediaProvider.registerAndStopPreviousPlayer(_player);
       if (_isDisposed) return;
@@ -353,7 +393,10 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Future<void> _playAtIndex(int index) async {
-    if (_isDisposed || _isSwitchingTrack || index < 0 || index >= _queue.length) {
+    if (_isDisposed ||
+        _isSwitchingTrack ||
+        index < 0 ||
+        index >= _queue.length) {
       return;
     }
     _isSwitchingTrack = true;
@@ -362,6 +405,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       setState(() {
         _currentIndex = index;
         _playerError = null;
+        _isFirstFrameReady = false;
       });
       await _loadCurrentMedia();
     } finally {
@@ -400,7 +444,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (_isDisposed) return;
     try {
       if (!_isMuted) {
-        _preMuteVolume = _volumeBoostPercent > 5.0 ? _volumeBoostPercent : 70.0;
+        _preMuteVolume =
+            _volumeBoostPercent > 5.0 ? _volumeBoostPercent : 70.0;
         await _applyUnifiedVolume(0.0);
         if (mounted) {
           setState(() {
@@ -521,12 +566,6 @@ class _PlayerScreenState extends State<PlayerScreen>
       final nextState = !_backgroundAudioActive;
       setState(() => _backgroundAudioActive = nextState);
 
-      if (nextState && _player.state.playing) {
-        _discSpinController.repeat();
-      } else {
-        _discSpinController.stop();
-      }
-
       await _bgAudioChannel.invokeMethod(
         nextState ? 'startBackgroundAudio' : 'stopBackgroundAudio',
         {
@@ -541,6 +580,9 @@ class _PlayerScreenState extends State<PlayerScreen>
               AppThemeController.activeTheme.value.primaryColor.toARGB32(),
         },
       );
+      if (nextState) {
+        _showHudBanner('وضع الصوت المستمر مفعّل (يمكنك الخروج والتصفح)');
+      }
     } catch (e) {
       if (mounted) {
         setState(() => _playerError = 'BACKGROUND AUDIO ERROR:\n$e');
@@ -592,8 +634,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     _hideTimer?.cancel();
     _hudTimer?.cancel();
     _sleepTimer?.cancel();
-    _discSpinController.dispose();
-    _bgAudioChannel.setMethodCallHandler(null);
+    if (_mediaProvider?.bgAudioActive == true) {
+      _mediaProvider!.attachBgNotificationHandler();
+    } else {
+      _bgAudioChannel.setMethodCallHandler(null);
+    }
     _volumeChannel.setMethodCallHandler(null);
     MediaProvider.releasePlayer(_player);
     super.dispose();
@@ -836,99 +881,6 @@ class _PlayerScreenState extends State<PlayerScreen>
     _showHudBanner('السرعة: ${_playbackSpeed}x');
   }
 
-  Widget _buildRotatingMusicDisc(Color accent) {
-    const label = 'MOHAMMED ALKAWLANI';
-    final chars = label.split('');
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        SizedBox(
-          width: 220,
-          height: 220,
-          child: AnimatedBuilder(
-            animation: _discSpinController,
-            builder: (context, _) {
-              return Transform.rotate(
-                angle: _discSpinController.value * 2 * math.pi,
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    Container(
-                      width: 210,
-                      height: 210,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        gradient: RadialGradient(
-                          colors: [
-                            const Color(0xFF1F2925),
-                            const Color(0xFF0B0E0D),
-                            accent.withValues(alpha: 0.25),
-                          ],
-                        ),
-                        border: Border.all(color: accent, width: 2.5),
-                      ),
-                    ),
-                    for (int i = 0; i < chars.length; i++) ...[
-                      Builder(
-                        builder: (_) {
-                          final angle =
-                              (i / chars.length) * 2 * math.pi - (math.pi / 2);
-                          const radius = 82.0;
-                          final dx = radius * math.cos(angle);
-                          final dy = radius * math.sin(angle);
-                          return Transform.translate(
-                            offset: Offset(dx, dy),
-                            child: Transform.rotate(
-                              angle: angle + (math.pi / 2),
-                              child: Text(
-                                chars[i],
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w900,
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ],
-                    Container(
-                      width: 72,
-                      height: 72,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: accent.withValues(alpha: 0.2),
-                        border: Border.all(color: accent),
-                      ),
-                      child: Icon(Icons.music_note_rounded,
-                          color: accent, size: 32),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-        ),
-        const SizedBox(height: 16),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          child: Text(
-            _currentTitle,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: Colors.white,
-              fontWeight: FontWeight.bold,
-              fontSize: 15,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final accent = AppThemeController.activeTheme.value.primaryColor;
@@ -962,15 +914,35 @@ class _PlayerScreenState extends State<PlayerScreen>
           },
           child: Stack(
             children: [
-              Center(
+              // عرض الفيديو بحاوية كاملة ثابتة مع إخفاء التمدد الأولي حتى جاهزية الإطار الأول
+              Positioned.fill(
                 child: _backgroundAudioActive
-                    ? _buildRotatingMusicDisc(accent)
-                    : Video(
-                        controller: _controller,
-                        fit: _currentBoxFit(),
-                        controls: NoVideoControls,
+                    ? Center(
+                        child: StreamBuilder<bool>(
+                          stream: _player.stream.playing,
+                          initialData: _player.state.playing,
+                          builder: (_, snap) => KawlaniSnakeAudioDisc(
+                            isPlaying: snap.data ?? _player.state.playing,
+                            title: _currentTitle,
+                          ),
+                        ),
+                      )
+                    : AnimatedOpacity(
+                        opacity: _isFirstFrameReady ? 1.0 : 0.0,
+                        duration: const Duration(milliseconds: 140),
+                        child: Video(
+                          controller: _controller,
+                          fit: _currentBoxFit(),
+                          controls: NoVideoControls,
+                        ),
                       ),
               ),
+              if (!_backgroundAudioActive &&
+                  !_isFirstFrameReady &&
+                  _playerError == null)
+                const Center(
+                  child: KawlaniSnakeLoader(size: 62),
+                ),
               if (_hudStatusMessage != null)
                 Center(
                   child: Container(
@@ -1184,7 +1156,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                     top: false,
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 16, vertical: 14),
+                          horizontal: 16, vertical: 10),
                       decoration: const BoxDecoration(
                         gradient: LinearGradient(
                           begin: Alignment.bottomCenter,
@@ -1198,10 +1170,10 @@ class _PlayerScreenState extends State<PlayerScreen>
                           final pos = snapshot.data ?? _player.state.position;
                           final dur = _player.state.duration;
                           final maxMs = dur.inMilliseconds > 0
-                              ? dur.inMilliseconds.toDouble()
-                              : 1.0;
-                          final valMs =
-                              pos.inMilliseconds.toDouble().clamp(0.0, maxMs);
+                              ? dur.inMilliseconds
+                              : 1;
+                          final ratio = (pos.inMilliseconds / maxMs)
+                              .clamp(0.0, 1.0);
 
                           return Column(
                             mainAxisSize: MainAxisSize.min,
@@ -1211,25 +1183,29 @@ class _PlayerScreenState extends State<PlayerScreen>
                                   Text(_formatDuration(pos),
                                       style: const TextStyle(
                                           color: Colors.white, fontSize: 12)),
+                                  const SizedBox(width: 8),
                                   Expanded(
-                                    child: Slider(
-                                      value: valMs,
-                                      max: maxMs,
-                                      activeColor: accent,
-                                      inactiveColor: Colors.white24,
-                                      onChanged: (v) {
-                                        if (!_isDisposed) {
+                                    child: KawlaniSnakeSeekBar(
+                                      progress: ratio,
+                                      isPlaying: _player.state.playing,
+                                      onSeekRatio: (r) {
+                                        if (!_isDisposed &&
+                                            dur.inMilliseconds > 0) {
                                           _player.seek(Duration(
-                                              milliseconds: v.round()));
+                                              milliseconds:
+                                                  (r * dur.inMilliseconds)
+                                                      .round()));
                                         }
                                       },
                                     ),
                                   ),
+                                  const SizedBox(width: 8),
                                   Text(_formatDuration(dur),
                                       style: const TextStyle(
                                           color: Colors.white, fontSize: 12)),
                                 ],
                               ),
+                              const SizedBox(height: 4),
                               Row(
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceEvenly,

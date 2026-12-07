@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.util.Rational
 import androidx.core.content.ContextCompat
@@ -111,38 +112,76 @@ class MainActivity : FlutterActivity() {
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, shareChannelName)
             .setMethodCallHandler { call, result ->
-                if (call.method == "shareFile") {
-                    try {
-                        val args = call.arguments as? Map<*, *>
-                        val path = args?.get("path") as? String
-                        val title = (args?.get("title") as? String) ?: "Share Media"
-                        if (path.isNullOrEmpty()) {
-                            result.error("SHARE_INVALID_PATH", "Empty file path", null)
-                            return@setMethodCallHandler
+                when (call.method) {
+                    "shareFile" -> {
+                        try {
+                            val args = call.arguments as? Map<*, *>
+                            val path = args?.get("path") as? String
+                            val title = (args?.get("title") as? String) ?: "Share Media"
+                            if (path.isNullOrEmpty()) {
+                                result.error("SHARE_INVALID_PATH", "Empty file path", null)
+                                return@setMethodCallHandler
+                            }
+                            val file = File(path)
+                            if (!file.exists()) {
+                                result.error("SHARE_NOT_FOUND", "File does not exist", null)
+                                return@setMethodCallHandler
+                            }
+                            val uri = FileProvider.getUriForFile(
+                                this,
+                                "$packageName.fileprovider",
+                                file
+                            )
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "*/*"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                putExtra(Intent.EXTRA_SUBJECT, title)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            startActivity(Intent.createChooser(shareIntent, title))
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("SHARE_ERROR", e.message, null)
                         }
-                        val file = File(path)
-                        if (!file.exists()) {
-                            result.error("SHARE_NOT_FOUND", "File does not exist", null)
-                            return@setMethodCallHandler
-                        }
-                        val uri = FileProvider.getUriForFile(
-                            this,
-                            "$packageName.fileprovider",
-                            file
-                        )
-                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "*/*"
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            putExtra(Intent.EXTRA_SUBJECT, title)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        startActivity(Intent.createChooser(shareIntent, title))
-                        result.success(true)
-                    } catch (e: Exception) {
-                        result.error("SHARE_ERROR", e.message, null)
                     }
-                } else {
-                    result.notImplemented()
+                    "shareMultipleFiles" -> {
+                        try {
+                            val args = call.arguments as? Map<*, *>
+                            val rawPaths = args?.get("paths") as? List<*>
+                            val title = (args?.get("title") as? String) ?: "Share Files"
+                            val uris = ArrayList<Uri>()
+                            rawPaths?.forEach { item ->
+                                val p = item as? String
+                                if (!p.isNullOrEmpty()) {
+                                    val f = File(p)
+                                    if (f.exists()) {
+                                        uris.add(
+                                            FileProvider.getUriForFile(
+                                                this,
+                                                "$packageName.fileprovider",
+                                                f
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            if (uris.isEmpty()) {
+                                result.error("SHARE_EMPTY", "No valid files to share", null)
+                                return@setMethodCallHandler
+                            }
+                            val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                type = "*/*"
+                                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                                putExtra(Intent.EXTRA_SUBJECT, title)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            startActivity(Intent.createChooser(shareIntent, title))
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("SHARE_MULTI_ERROR", e.message, null)
+                        }
+                    }
+                    else -> result.notImplemented()
                 }
             }
 

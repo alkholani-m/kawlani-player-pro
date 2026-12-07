@@ -9,6 +9,7 @@ import '../core/services/app_update_service.dart';
 import '../main.dart';
 import '../providers/media_provider.dart';
 import '../widgets/kawlani_fast_scrollbar.dart';
+import '../widgets/kawlani_snake_widgets.dart';
 import 'folder_videos_screen.dart';
 import 'player_screen.dart';
 import 'settings_screen.dart';
@@ -27,6 +28,11 @@ class _HomeScreenState extends State<HomeScreen> {
   int _currentTab = 0;
   bool _isSearching = false;
   bool _isOpeningMedia = false;
+
+  // وضع التحديد المتعدد للفيديوهات
+  bool _isSelectionMode = false;
+  final Set<String> _selectedVideoIds = <String>{};
+
   final TextEditingController _searchController = TextEditingController();
   final ScrollController _foldersScrollController = ScrollController();
   final ScrollController _videosScrollController = ScrollController();
@@ -57,6 +63,26 @@ class _HomeScreenState extends State<HomeScreen> {
     _videosScrollController.dispose();
     _musicScrollController.dispose();
     super.dispose();
+  }
+
+  void _exitSelectionMode() {
+    setState(() {
+      _isSelectionMode = false;
+      _selectedVideoIds.clear();
+    });
+  }
+
+  void _toggleVideoSelection(String id) {
+    setState(() {
+      if (_selectedVideoIds.contains(id)) {
+        _selectedVideoIds.remove(id);
+        if (_selectedVideoIds.isEmpty) {
+          _isSelectionMode = false;
+        }
+      } else {
+        _selectedVideoIds.add(id);
+      }
+    });
   }
 
   IconData _iconForFolder(FolderCategory category) {
@@ -215,7 +241,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   String _formatBytes(int bytes) {
-    if (bytes <= 0) return '';
+    if (bytes <= 0) return '0 B';
     if (bytes < 1024 * 1024) {
       return '${(bytes / 1024).toStringAsFixed(1)} KB';
     }
@@ -229,8 +255,9 @@ class _HomeScreenState extends State<HomeScreen> {
     BuildContext context,
     MediaProvider provider,
     List<AssetEntity> entities,
-    int startIndex,
-  ) async {
+    int startIndex, {
+    bool asBackgroundAudio = false,
+  }) async {
     if (_isOpeningMedia) return;
     _isOpeningMedia = true;
     try {
@@ -242,6 +269,38 @@ class _HomeScreenState extends State<HomeScreen> {
       if (targetPath == null || targetPath.isEmpty) {
         globalCrashNotifier.value =
             'FILE NULL ERROR: Could not resolve file for ${target.title} (${target.id})';
+        return;
+      }
+
+      if (asBackgroundAudio) {
+        final bgQueue = entities
+            .map(
+              (e) => BgAudioQueueItem(
+                id: e.id,
+                title: e.title ?? 'Video',
+                filePath: e.id == target.id
+                    ? targetPath
+                    : provider.resolvedPathCache[e.id],
+                asset: e,
+              ),
+            )
+            .toList();
+
+        await provider.startIndependentBackgroundAudio(
+          filePath: targetPath,
+          title: target.title ?? 'Video Audio',
+          mediaId: target.id,
+          queue: bgQueue,
+          startIndex: startIndex,
+        );
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('يعمل الآن كصوت في الخلفية: ${target.title}'),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        }
         return;
       }
 
@@ -438,6 +497,168 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Future<void> _confirmAndDeleteVideos(
+    BuildContext context,
+    MediaProvider provider,
+    List<AssetEntity> targets,
+  ) async {
+    if (targets.isEmpty) return;
+    final accent = AppThemeController.activeTheme.value.primaryColor;
+    final textColor = AppThemeController.effectiveText;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppThemeController.effectiveSurface,
+        title: Text(
+          targets.length == 1
+              ? 'حذف الفيديو؟'
+              : 'حذف ${targets.length} فيديوهات؟',
+          style: TextStyle(color: textColor),
+        ),
+        content: Text(
+          'سيتم حذف الملفات المحددة نهائياً من ذاكرة الهاتف.',
+          style: TextStyle(color: AppThemeController.effectiveSubText),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('إلغاء'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.redAccent,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('حذف نهائي'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true) {
+      final ok = await provider.deleteMediaAssets(targets);
+      if (mounted) {
+        _exitSelectionMode();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: ok ? accent : Colors.redAccent,
+            content: Text(
+              ok ? 'تم الحذف بنجاح' : 'تعذر حذف بعض الملفات',
+              style: const TextStyle(color: Colors.black),
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _showBatchSelectionOptions(
+    BuildContext context,
+    MediaProvider provider,
+  ) async {
+    final selectedEntities = provider.filteredVideos
+        .where((v) => _selectedVideoIds.contains(v.id))
+        .toList();
+    if (selectedEntities.isEmpty) return;
+
+    final accent = AppThemeController.activeTheme.value.primaryColor;
+    final cardColor = AppThemeController.effectiveSurface;
+    final textColor = AppThemeController.effectiveText;
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: cardColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'المحدد: ${selectedEntities.length} فيديو',
+                  style: TextStyle(
+                    color: textColor,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                ListTile(
+                  leading: Icon(Icons.share_rounded, color: accent),
+                  title: Text('مشاركة المحدد (${selectedEntities.length})',
+                      style: TextStyle(color: textColor)),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    await provider.shareMultipleAssets(selectedEntities);
+                  },
+                ),
+                ListTile(
+                  leading: Icon(Icons.info_outline_rounded, color: accent),
+                  title: Text('الخصائص وإجمالي الحجم',
+                      style: TextStyle(color: textColor)),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    final totalBytes =
+                        await provider.calculateTotalSizeBytes(selectedEntities);
+                    final totalSeconds = selectedEntities.fold<int>(
+                        0, (sum, e) => sum + e.duration);
+                    if (!context.mounted) return;
+                    showDialog(
+                      context: context,
+                      builder: (dCtx) => AlertDialog(
+                        backgroundColor: cardColor,
+                        title: Text('خصائص العناصر المحددة',
+                            style: TextStyle(color: textColor)),
+                        content: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _propRow('عدد الفيديوهات:',
+                                '${selectedEntities.length} فيديو'),
+                            _propRow(
+                                'إجمالي الحجم:', _formatBytes(totalBytes)),
+                            _propRow('إجمالي المدة الزمنية:',
+                                _formatDuration(totalSeconds)),
+                          ],
+                        ),
+                        actions: [
+                          ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                                backgroundColor: accent,
+                                foregroundColor: Colors.black),
+                            onPressed: () => Navigator.pop(dCtx),
+                            child: const Text('حسناً'),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.delete_outline_rounded,
+                      color: Colors.redAccent),
+                  title: const Text('حذف المحدد',
+                      style: TextStyle(color: Colors.redAccent)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _confirmAndDeleteVideos(
+                        context, provider, selectedEntities);
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Future<void> _showVideoActionsSheet(
     BuildContext context,
     MediaProvider provider,
@@ -486,16 +707,31 @@ class _HomeScreenState extends State<HomeScreen> {
                 ListTile(
                   leading: Icon(Icons.play_circle_fill_rounded, color: accent),
                   title:
-                      Text('Play Video', style: TextStyle(color: textColor)),
+                      Text('تشغيل الفيديو', style: TextStyle(color: textColor)),
                   onTap: () {
                     Navigator.pop(ctx);
                     _openVideosList(context, provider, list, index);
                   },
                 ),
                 ListTile(
-                  leading: Icon(Icons.share_rounded, color: accent),
-                  title: Text('Share Video (مشاركة)',
+                  leading: Icon(Icons.headphones_rounded, color: accent),
+                  title: Text('تشغيل كصوت في الخلفية',
                       style: TextStyle(color: textColor)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _openVideosList(
+                      context,
+                      provider,
+                      list,
+                      index,
+                      asBackgroundAudio: true,
+                    );
+                  },
+                ),
+                ListTile(
+                  leading: Icon(Icons.share_rounded, color: accent),
+                  title:
+                      Text('مشاركة الفيديو', style: TextStyle(color: textColor)),
                   onTap: () {
                     Navigator.pop(ctx);
                     if (resolvedFile != null) {
@@ -508,7 +744,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   leading: Icon(Icons.drive_file_rename_outline_rounded,
                       color: accent),
                   title:
-                      Text('Rename File', style: TextStyle(color: textColor)),
+                      Text('إعادة تسمية', style: TextStyle(color: textColor)),
                   onTap: () {
                     Navigator.pop(ctx);
                     if (resolvedFile != null) {
@@ -518,7 +754,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 ListTile(
                   leading: Icon(Icons.info_outline_rounded, color: accent),
-                  title: Text('Properties & Path',
+                  title: Text('الخصائص والمسار',
                       style: TextStyle(color: textColor)),
                   onTap: () {
                     Navigator.pop(ctx);
@@ -533,17 +769,13 @@ class _HomeScreenState extends State<HomeScreen> {
                   },
                 ),
                 ListTile(
-                  leading: Icon(Icons.copy_rounded, color: accent),
-                  title: Text('Copy File Path',
-                      style: TextStyle(color: textColor)),
+                  leading: const Icon(Icons.delete_outline_rounded,
+                      color: Colors.redAccent),
+                  title: const Text('حذف الفيديو',
+                      style: TextStyle(color: Colors.redAccent)),
                   onTap: () {
                     Navigator.pop(ctx);
-                    if (resolvedFile != null) {
-                      Clipboard.setData(ClipboardData(text: resolvedFile.path));
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('File path copied')),
-                      );
-                    }
+                    _confirmAndDeleteVideos(context, provider, [video]);
                   },
                 ),
               ],
@@ -708,59 +940,93 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: _isSearching
-            ? TextField(
-                controller: _searchController,
-                autofocus: true,
-                style: TextStyle(color: textColor),
-                decoration: InputDecoration(
-                  hintText: 'Search videos, folders, music...',
-                  hintStyle: TextStyle(color: textColor.withValues(alpha: 0.5)),
-                  border: InputBorder.none,
-                ),
-                onChanged: provider.setSearchQuery,
+        leading: _isSelectionMode
+            ? IconButton(
+                icon: const Icon(Icons.close_rounded),
+                onPressed: _exitSelectionMode,
               )
-            : Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: accent,
-                      borderRadius: BorderRadius.circular(8),
+            : null,
+        title: _isSelectionMode
+            ? Text(
+                'تم تحديد ${_selectedVideoIds.length}',
+                style: TextStyle(color: textColor, fontWeight: FontWeight.bold),
+              )
+            : _isSearching
+                ? TextField(
+                    controller: _searchController,
+                    autofocus: true,
+                    style: TextStyle(color: textColor),
+                    decoration: InputDecoration(
+                      hintText: 'ابحث في المجلدات والفيديوهات والموسيقى...',
+                      hintStyle:
+                          TextStyle(color: textColor.withValues(alpha: 0.5)),
+                      border: InputBorder.none,
                     ),
-                    child: const Icon(Icons.play_arrow_rounded,
-                        color: Colors.black, size: 20),
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    'KAWLANI',
-                    style: TextStyle(
-                      color: textColor,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 1.2,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: const Color(0xFFEAB308)),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: const Text(
-                      'PRO',
-                      style: TextStyle(
-                        color: Color(0xFFEAB308),
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
+                    onChanged: provider.setSearchQuery,
+                  )
+                : Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: accent,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Icon(Icons.play_arrow_rounded,
+                            color: Colors.black, size: 20),
                       ),
-                    ),
+                      const SizedBox(width: 10),
+                      Text(
+                        'KAWLANI',
+                        style: TextStyle(
+                          color: textColor,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 1.2,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          border: Border.all(color: const Color(0xFFEAB308)),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Text(
+                          'PRO',
+                          style: TextStyle(
+                            color: Color(0xFFEAB308),
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ],
-              ),
         actions: [
-          if (_currentTab != 3) ...[
+          if (_isSelectionMode) ...[
+            IconButton(
+              tooltip: 'تحديد الكل',
+              icon: const Icon(Icons.select_all_rounded),
+              onPressed: () {
+                setState(() {
+                  if (_selectedVideoIds.length ==
+                      provider.filteredVideos.length) {
+                    _selectedVideoIds.clear();
+                    _isSelectionMode = false;
+                  } else {
+                    _selectedVideoIds
+                        .addAll(provider.filteredVideos.map((v) => v.id));
+                  }
+                });
+              },
+            ),
+            IconButton(
+              tooltip: 'خيارات المحدد',
+              icon: Icon(Icons.more_vert_rounded, color: accent),
+              onPressed: () => _showBatchSelectionOptions(context, provider),
+            ),
+          ] else if (_currentTab != 3) ...[
             IconButton(
               tooltip: isDark ? 'الوضع النهاري' : 'الوضع الليلي',
               icon: Icon(
@@ -796,16 +1062,65 @@ class _HomeScreenState extends State<HomeScreen> {
                     : Icons.grid_view_rounded),
                 onPressed: provider.toggleGridView,
               )
-            else
+            else ...[
+              if (_currentTab == 1)
+                IconButton(
+                  tooltip: 'تحديد متعدد',
+                  icon: const Icon(Icons.check_circle_outline_rounded),
+                  onPressed: () {
+                    setState(() {
+                      _isSelectionMode = true;
+                      _selectedVideoIds.clear();
+                    });
+                  },
+                ),
               IconButton(
                 tooltip: 'Sort By',
                 icon: const Icon(Icons.sort_rounded),
                 onPressed: () => _showSortMenu(context, provider),
               ),
+            ],
           ],
         ],
       ),
-      body: _buildBody(provider, accent, cardColor),
+      body: Column(
+        children: [
+          // شريط مصغر يظهر عند عمل صوت مستمر في الخلفية أثناء تصفح التطبيق
+          if (provider.bgAudioActive)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.16),
+                border: Border(
+                  bottom: BorderSide(color: accent.withValues(alpha: 0.4)),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.headphones_rounded, color: accent, size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      provider.bgCurrentTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: textColor,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: Icon(Icons.close_rounded, color: textColor, size: 20),
+                    onPressed: provider.stopIndependentBackgroundAudio,
+                  ),
+                ],
+              ),
+            ),
+          Expanded(child: _buildBody(provider, accent, cardColor)),
+        ],
+      ),
       floatingActionButton:
           (_currentTab != 3 && provider.recentlyWatched.isNotEmpty)
               ? Padding(
@@ -834,7 +1149,10 @@ class _HomeScreenState extends State<HomeScreen> {
         backgroundColor: cardColor,
         indicatorColor: accent.withValues(alpha: 0.2),
         selectedIndex: _currentTab,
-        onDestinationSelected: (idx) => setState(() => _currentTab = idx),
+        onDestinationSelected: (idx) {
+          _exitSelectionMode();
+          setState(() => _currentTab = idx);
+        },
         destinations: [
           NavigationDestination(
             icon: const Icon(Icons.folder_outlined),
@@ -896,9 +1214,9 @@ class _HomeScreenState extends State<HomeScreen> {
     double height = 70,
   }) {
     final Uint8List? cachedBytes = provider.thumbnailCache[videoId];
-    if (cachedBytes == null && entity != null) {
+    if (cachedBytes == null && videoId.isNotEmpty) {
       // ignore: unawaited_futures
-      provider.getThumbnailForEntity(entity);
+      provider.getThumbnailByIdOrEntity(videoId: videoId, entity: entity);
     }
 
     return ClipRRect(
@@ -981,7 +1299,7 @@ class _HomeScreenState extends State<HomeScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              CircularProgressIndicator(color: accent),
+              const KawlaniSnakeLoader(size: 62),
               const SizedBox(height: 16),
               Text(
                 provider.diagnosticLog,
@@ -1067,12 +1385,15 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildFoldersTab(
       MediaProvider provider, Color accent, Color cardColor) {
     final folders = provider.filteredFolders;
+    final matchingVideos = provider.searchQuery.trim().isNotEmpty
+        ? provider.filteredVideos
+        : const <AssetEntity>[];
     final textColor = AppThemeController.effectiveText;
     final subTextColor = AppThemeController.effectiveSubText;
 
     return KawlaniFastScrollbar(
       controller: _foldersScrollController,
-      totalItems: folders.length,
+      totalItems: folders.length + matchingVideos.length,
       child: RefreshIndicator(
         color: accent,
         onRefresh: provider.loadMedia,
@@ -1080,8 +1401,98 @@ class _HomeScreenState extends State<HomeScreen> {
           controller: _foldersScrollController,
           padding: const EdgeInsets.fromLTRB(16, 16, 26, 16),
           children: [
-            _buildSmartGreetingBanner(accent, cardColor),
-            if (provider.recentlyWatched.isNotEmpty) ...[
+            if (provider.searchQuery.trim().isEmpty)
+              _buildSmartGreetingBanner(accent, cardColor),
+            // عرض نتائج بحث الفيديوهات مباشرة في الشاشة الرئيسية عند البحث
+            if (matchingVideos.isNotEmpty) ...[
+              Row(
+                children: [
+                  Icon(Icons.video_library_rounded, color: accent, size: 18),
+                  const SizedBox(width: 8),
+                  Text(
+                    'نتائج الفيديوهات (${matchingVideos.length})',
+                    style: TextStyle(
+                      color: textColor,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              ListView.separated(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: matchingVideos.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 10),
+                itemBuilder: (context, index) {
+                  final video = matchingVideos[index];
+                  return InkWell(
+                    onTap: () =>
+                        _openVideosList(context, provider, matchingVideos, index),
+                    onLongPress: () => _showVideoActionsSheet(
+                        context, provider, matchingVideos, index),
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: cardColor,
+                        borderRadius: BorderRadius.circular(12),
+                        border:
+                            Border.all(color: accent.withValues(alpha: 0.16)),
+                      ),
+                      child: Row(
+                        children: [
+                          _buildVideoThumbnailBox(
+                            provider: provider,
+                            videoId: video.id,
+                            durationText: _formatDuration(video.duration),
+                            progress: 0.0,
+                            accent: accent,
+                            entity: video,
+                            width: 108,
+                            height: 62,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  video.title ?? 'Untitled Video',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: textColor,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  '${video.width}x${video.height}',
+                                  style: TextStyle(
+                                      color: subTextColor, fontSize: 11),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            icon: Icon(Icons.more_vert_rounded,
+                                color: subTextColor),
+                            onPressed: () => _showVideoActionsSheet(
+                                context, provider, matchingVideos, index),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 20),
+            ],
+            if (provider.searchQuery.trim().isEmpty &&
+                provider.recentlyWatched.isNotEmpty) ...[
               Row(
                 children: [
                   const Icon(Icons.history_rounded,
@@ -1380,51 +1791,71 @@ class _HomeScreenState extends State<HomeScreen> {
         },
         child: ListView.separated(
           controller: _videosScrollController,
-          padding: const EdgeInsets.fromLTRB(16, 16, 26, 16),
+          padding: const EdgeInsets.fromLTRB(16, 16, 28, 16),
           itemCount: videos.length + (provider.hasMoreVideos ? 1 : 0),
           separatorBuilder: (_, __) => const SizedBox(height: 12),
           itemBuilder: (context, index) {
             if (index >= videos.length) {
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 16),
+              return const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
                 child: Center(
-                  child: SizedBox(
-                    width: 24,
-                    height: 24,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.5,
-                      color: accent,
-                    ),
-                  ),
+                  child: KawlaniSnakeLoader(size: 36),
                 ),
               );
             }
 
             final video = videos[index];
             final isNew = !provider.seenVideoIds.contains(video.id);
+            final isSelected = _selectedVideoIds.contains(video.id);
             final savedMatch =
                 provider.recentlyWatched.where((r) => r.id == video.id);
             final progress =
                 savedMatch.isNotEmpty ? savedMatch.first.progress : 0.0;
 
             return InkWell(
-              onTap: () => _openVideosList(context, provider, videos, index),
-              onLongPress: () =>
-                  _showVideoActionsSheet(context, provider, videos, index),
+              onTap: () {
+                if (_isSelectionMode) {
+                  _toggleVideoSelection(video.id);
+                } else {
+                  _openVideosList(context, provider, videos, index);
+                }
+              },
+              onLongPress: () {
+                if (!_isSelectionMode) {
+                  _showVideoActionsSheet(context, provider, videos, index);
+                } else {
+                  _toggleVideoSelection(video.id);
+                }
+              },
               borderRadius: BorderRadius.circular(12),
               child: Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: cardColor,
+                  color: isSelected
+                      ? accent.withValues(alpha: 0.16)
+                      : cardColor,
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(
-                    color: isNew
-                        ? Colors.redAccent.withValues(alpha: 0.5)
-                        : accent.withValues(alpha: 0.12),
+                    color: isSelected
+                        ? accent
+                        : isNew
+                            ? Colors.redAccent.withValues(alpha: 0.5)
+                            : accent.withValues(alpha: 0.12),
+                    width: isSelected ? 1.6 : 1.0,
                   ),
                 ),
                 child: Row(
                   children: [
+                    if (_isSelectionMode)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: Icon(
+                          isSelected
+                              ? Icons.check_circle_rounded
+                              : Icons.radio_button_unchecked_rounded,
+                          color: isSelected ? accent : subTextColor,
+                        ),
+                      ),
                     _buildVideoThumbnailBox(
                       provider: provider,
                       videoId: video.id,
@@ -1457,11 +1888,13 @@ class _HomeScreenState extends State<HomeScreen> {
                         ],
                       ),
                     ),
-                    IconButton(
-                      icon: Icon(Icons.more_vert_rounded, color: subTextColor),
-                      onPressed: () => _showVideoActionsSheet(
-                          context, provider, videos, index),
-                    ),
+                    if (!_isSelectionMode)
+                      IconButton(
+                        icon:
+                            Icon(Icons.more_vert_rounded, color: subTextColor),
+                        onPressed: () => _showVideoActionsSheet(
+                            context, provider, videos, index),
+                      ),
                   ],
                 ),
               ),
@@ -1483,7 +1916,7 @@ class _HomeScreenState extends State<HomeScreen> {
       totalItems: audios.length,
       child: ListView.separated(
         controller: _musicScrollController,
-        padding: const EdgeInsets.fromLTRB(16, 16, 26, 16),
+        padding: const EdgeInsets.fromLTRB(16, 16, 28, 16),
         itemCount: audios.length,
         separatorBuilder: (_, __) => const SizedBox(height: 10),
         itemBuilder: (context, index) {
@@ -1647,7 +2080,7 @@ class _DeviceFileExplorerViewState extends State<_DeviceFileExplorerView> {
             const Divider(height: 1),
             Expanded(
               child: _loading
-                  ? Center(child: CircularProgressIndicator(color: accent))
+                  ? const Center(child: KawlaniSnakeLoader(size: 46))
                   : _explorerError != null
                       ? Padding(
                           padding: const EdgeInsets.all(16),

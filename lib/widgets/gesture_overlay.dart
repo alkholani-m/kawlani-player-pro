@@ -4,27 +4,26 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 import '../screens/settings_screen.dart';
-
-enum _GestureMode { none, brightness, volume, seek }
+import 'kawlani_snake_widgets.dart';
 
 class KawlaniGestureOverlay extends StatefulWidget {
-  final Player player;
   final Widget child;
+  final Player player;
   final bool isScreenLocked;
   final double currentVolumePercent;
   final VoidCallback onToggleControls;
+  final ValueChanged<double> onVolumeBoostChanged;
   final ValueChanged<bool> onHoldSpeedChanged;
-  final ValueChanged<double>? onVolumeBoostChanged;
 
   const KawlaniGestureOverlay({
     super.key,
-    required this.player,
     required this.child,
+    required this.player,
     required this.isScreenLocked,
+    required this.currentVolumePercent,
     required this.onToggleControls,
+    required this.onVolumeBoostChanged,
     required this.onHoldSpeedChanged,
-    this.currentVolumePercent = 100.0,
-    this.onVolumeBoostChanged,
   });
 
   @override
@@ -35,276 +34,296 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
   static const _volumeChannel =
       MethodChannel('com.alkawlani.kawlani_player/system_volume');
 
-  _GestureMode _mode = _GestureMode.none;
+  String? _hudText;
+  IconData? _hudIcon;
+  double? _hudProgress;
+  bool _hudIsBoost = false;
+  bool _isHolding2x = false;
+
   double _brightness = 0.5;
   double _volumePercent = 100.0;
-  Duration _seekTarget = Duration.zero;
-  bool _isFastForwardHolding = false;
-  String? _hudLabel;
-  IconData? _hudIcon;
-  Color? _hudColor;
-  Timer? _hudTimer;
+  Duration _seekStartPos = Duration.zero;
+  Duration _targetSeekPos = Duration.zero;
+  bool _isHorizontalDragging = false;
+  DateTime _lastSeekPush = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastVolumePush = DateTime.fromMillisecondsSinceEpoch(0);
+  Timer? _hudHideTimer;
 
   @override
   void initState() {
     super.initState();
     _volumePercent = widget.currentVolumePercent;
-    _initHardwareLevels();
+    _initSensors();
   }
 
   @override
   void didUpdateWidget(covariant KawlaniGestureOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.currentVolumePercent != widget.currentVolumePercent &&
-        _mode != _GestureMode.volume) {
+    if (oldWidget.currentVolumePercent != widget.currentVolumePercent) {
       _volumePercent = widget.currentVolumePercent;
     }
   }
 
-  Future<void> _initHardwareLevels() async {
+  @override
+  void dispose() {
+    _hudHideTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _initSensors() async {
     try {
       _brightness = await ScreenBrightness().application;
-    } catch (_) {}
-    try {
       final sysVol =
           await _volumeChannel.invokeMethod<double>('getSystemVolume');
-      if (sysVol != null && mounted) {
-        setState(() => _volumePercent = sysVol);
-        widget.onVolumeBoostChanged?.call(sysVol);
-      }
+      if (sysVol != null) _volumePercent = sysVol;
     } catch (_) {}
   }
 
-  void _showHud(IconData icon, String text, {Color? highlightColor}) {
-    _hudTimer?.cancel();
+  void _showHud(
+    String text,
+    IconData icon, {
+    double? progress,
+    bool isBoost = false,
+  }) {
+    _hudHideTimer?.cancel();
     setState(() {
+      _hudText = text;
       _hudIcon = icon;
-      _hudLabel = text;
-      _hudColor = highlightColor;
+      _hudProgress = progress;
+      _hudIsBoost = isBoost;
     });
-    _hudTimer = Timer(const Duration(milliseconds: 950), () {
+  }
+
+  void _hideHudDelayed() {
+    _hudHideTimer?.cancel();
+    _hudHideTimer = Timer(const Duration(milliseconds: 550), () {
       if (mounted) {
         setState(() {
-          _hudLabel = null;
-          _hudColor = null;
+          _hudText = null;
+          _hudIcon = null;
+          _hudProgress = null;
+          _hudIsBoost = false;
         });
       }
     });
   }
 
   String _formatDuration(Duration d) {
+    final h = d.inHours;
     final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
     final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    return d.inHours > 0 ? '${d.inHours}:$m:$s' : '$m:$s';
-  }
-
-  void _handleDoubleTap(TapDownDetails details, double width) {
-    if (widget.isScreenLocked) return;
-    final dx = details.localPosition.dx;
-    final pos = widget.player.state.position;
-    final dur = widget.player.state.duration;
-
-    if (dx < width * 0.35) {
-      final target = pos - const Duration(seconds: 10);
-      widget.player.seek(target < Duration.zero ? Duration.zero : target);
-      _showHud(Icons.replay_10_rounded, '-10s');
-    } else if (dx > width * 0.65) {
-      final target = pos + const Duration(seconds: 10);
-      widget.player.seek(target > dur ? dur : target);
-      _showHud(Icons.forward_10_rounded, '+10s');
-    } else {
-      widget.player.playOrPause();
-      _showHud(
-        widget.player.state.playing
-            ? Icons.pause_rounded
-            : Icons.play_arrow_rounded,
-        widget.player.state.playing ? 'Paused' : 'Playing',
-      );
-    }
-  }
-
-  void _onPanStart(DragStartDetails details, Size size) {
-    if (widget.isScreenLocked) return;
-    final x = details.localPosition.dx;
-    if (x < size.width * 0.28) {
-      _mode = _GestureMode.brightness;
-    } else if (x > size.width * 0.72) {
-      _mode = _GestureMode.volume;
-    } else {
-      _mode = _GestureMode.seek;
-      _seekTarget = widget.player.state.position;
-    }
-  }
-
-  Future<void> _onPanUpdate(DragUpdateDetails details, Size size) async {
-    if (widget.isScreenLocked) return;
-
-    if (_mode == _GestureMode.brightness) {
-      final delta = -details.delta.dy / (size.height * 0.7);
-      _brightness = (_brightness + delta).clamp(0.05, 1.0);
-      try {
-        await ScreenBrightness().setApplicationScreenBrightness(_brightness);
-      } catch (_) {}
-      _showHud(Icons.brightness_6_rounded, '${(_brightness * 100).round()}%');
-    } else if (_mode == _GestureMode.volume) {
-      final deltaPercent = (-details.delta.dy / (size.height * 0.65)) * 130.0;
-      _volumePercent = (_volumePercent + deltaPercent).clamp(0.0, 130.0);
-
-      if (_volumePercent <= 100.0) {
-        // التحكم بصوت الهاتف الحقيقي من 0% إلى 100%
-        await _volumeChannel.invokeMethod('setSystemVolume', {
-          'percent': _volumePercent,
-        });
-        await widget.player.setVolume(100.0);
-        widget.onVolumeBoostChanged?.call(_volumePercent);
-        _showHud(
-          _volumePercent <= 0.5
-              ? Icons.volume_off_rounded
-              : Icons.volume_up_rounded,
-          'صوت الهاتف ${_volumePercent.round()}%',
-        );
-      } else {
-        // تثبيت صوت الهاتف على 100% وتفعيل التضخيم الإضافي +30% باللون الأحمر
-        await _volumeChannel.invokeMethod('setSystemVolume', {
-          'percent': 100.0,
-        });
-        await widget.player.setVolume(_volumePercent);
-        widget.onVolumeBoostChanged?.call(_volumePercent);
-        final extraBoost = (_volumePercent - 100.0).round();
-        _showHud(
-          Icons.graphic_eq_rounded,
-          '100% +$extraBoost% Boost',
-          highlightColor: Colors.redAccent,
-        );
-      }
-    } else if (_mode == _GestureMode.seek) {
-      final dur = widget.player.state.duration;
-      if (dur.inSeconds <= 0) return;
-      final shiftSec = (details.delta.dx / size.width) * 90;
-      final nextMs = (_seekTarget.inMilliseconds + (shiftSec * 1000).round())
-          .clamp(0, dur.inMilliseconds);
-      _seekTarget = Duration(milliseconds: nextMs);
-      _showHud(
-        shiftSec >= 0 ? Icons.fast_forward_rounded : Icons.fast_rewind_rounded,
-        '${_formatDuration(_seekTarget)} / ${_formatDuration(dur)}',
-      );
-    }
-  }
-
-  void _onPanEnd(DragEndDetails details) {
-    if (_mode == _GestureMode.seek) {
-      widget.player.seek(_seekTarget);
-    }
-    _mode = _GestureMode.none;
-  }
-
-  @override
-  void dispose() {
-    _hudTimer?.cancel();
-    super.dispose();
+    return h > 0 ? '$h:$m:$s' : '$m:$s';
   }
 
   @override
   Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
     final accent = AppThemeController.activeTheme.value.primaryColor;
-    final indicatorColor = _hudColor ?? accent;
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final size = Size(constraints.maxWidth, constraints.maxHeight);
-        TapDownDetails? doubleTapDetails;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: widget.onToggleControls,
+      onLongPressStart: (_) {
+        if (widget.isScreenLocked) return;
+        setState(() => _isHolding2x = true);
+        widget.onHoldSpeedChanged(true);
+      },
+      onLongPressEnd: (_) {
+        if (!_isHolding2x) return;
+        setState(() => _isHolding2x = false);
+        widget.onHoldSpeedChanged(false);
+      },
+      onDoubleTapDown: (details) async {
+        if (widget.isScreenLocked) return;
+        final isRight = details.localPosition.dx > width / 2;
+        final current = widget.player.state.position;
+        final duration = widget.player.state.duration;
+        final target = isRight
+            ? current + const Duration(seconds: 10)
+            : current - const Duration(seconds: 10);
+        final clamped = target < Duration.zero
+            ? Duration.zero
+            : (duration > Duration.zero && target > duration
+                ? duration
+                : target);
+        await widget.player.seek(clamped);
+        _showHud(
+          isRight ? '+10s  >>' : '<<  -10s',
+          isRight ? Icons.fast_forward_rounded : Icons.fast_rewind_rounded,
+        );
+        _hideHudDelayed();
+      },
+      onVerticalDragUpdate: (details) async {
+        if (widget.isScreenLocked || _isHorizontalDragging) return;
+        final isLeftSide = details.localPosition.dx < width / 2;
+        final delta = -details.delta.dy / 260;
 
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: widget.onToggleControls,
-          onDoubleTapDown: (details) => doubleTapDetails = details,
-          onDoubleTap: () {
-            if (doubleTapDetails != null) {
-              _handleDoubleTap(doubleTapDetails!, size.width);
-            }
-          },
-          onLongPressStart: (_) {
-            if (widget.isScreenLocked) return;
-            setState(() => _isFastForwardHolding = true);
-            widget.onHoldSpeedChanged(true);
-          },
-          onLongPressEnd: (_) {
-            if (!_isFastForwardHolding) return;
-            setState(() => _isFastForwardHolding = false);
-            widget.onHoldSpeedChanged(false);
-          },
-          onPanStart: (d) => _onPanStart(d, size),
-          onPanUpdate: (d) => _onPanUpdate(d, size),
-          onPanEnd: _onPanEnd,
-          child: Stack(
-            children: [
-              widget.child,
-              if (_isFastForwardHolding)
-                Positioned(
-                  top: 34,
-                  left: 0,
-                  right: 0,
-                  child: Center(
-                    child: Container(
+        if (isLeftSide) {
+          _brightness = (_brightness + delta).clamp(0.01, 1.0);
+          try {
+            await ScreenBrightness().setApplicationScreenBrightness(_brightness);
+          } catch (_) {}
+          _showHud(
+            '${(_brightness * 100).round()}%',
+            Icons.brightness_high_rounded,
+            progress: _brightness,
+          );
+        } else {
+          _volumePercent = (_volumePercent + (delta * 130)).clamp(0.0, 130.0);
+          final boostExtra =
+              ((_volumePercent - 100.0).clamp(0.0, 30.0)).round();
+          final now = DateTime.now();
+          if (now.difference(_lastVolumePush).inMilliseconds >= 55) {
+            _lastVolumePush = now;
+            try {
+              if (_volumePercent <= 100.0) {
+                await _volumeChannel.invokeMethod('setSystemVolume', {
+                  'percent': _volumePercent,
+                });
+                await widget.player.setVolume(100.0);
+              } else {
+                await _volumeChannel.invokeMethod('setSystemVolume', {
+                  'percent': 100.0,
+                });
+                await widget.player.setVolume(_volumePercent);
+              }
+            } catch (_) {}
+          }
+          widget.onVolumeBoostChanged(_volumePercent);
+          _showHud(
+            boostExtra > 0
+                ? '100% +$boostExtra%'
+                : '${_volumePercent.round()}%',
+            _volumePercent <= 0.5
+                ? Icons.volume_off_rounded
+                : Icons.volume_up_rounded,
+            progress: _volumePercent / 130.0,
+            isBoost: boostExtra > 0,
+          );
+        }
+      },
+      onVerticalDragEnd: (_) => _hideHudDelayed(),
+      // إصلاح التمرير الأفقي في الوضعين العمودي والأفقي دون ارتعاش للصوت
+      onHorizontalDragStart: (details) {
+        if (widget.isScreenLocked) return;
+        _isHorizontalDragging = true;
+        _seekStartPos = widget.player.state.position;
+        _targetSeekPos = _seekStartPos;
+      },
+      onHorizontalDragUpdate: (details) {
+        if (widget.isScreenLocked || !_isHorizontalDragging) return;
+        final duration = widget.player.state.duration;
+        if (duration <= Duration.zero) return;
+
+        // حساس للمسافة الأفقية الحقيقية سواء كان الهاتف عمودياً أو بالعرض
+        final totalSeconds = duration.inSeconds.clamp(15, 7200);
+        final sensitivity = (totalSeconds * 0.45).clamp(25.0, 180.0);
+        final deltaSeconds = (details.delta.dx / width) * sensitivity;
+        final nextMs = (_targetSeekPos.inMilliseconds + (deltaSeconds * 1000))
+            .round()
+            .clamp(0, duration.inMilliseconds);
+        _targetSeekPos = Duration(milliseconds: nextMs);
+
+        // تمرير محكوم بفاصل زمني يمنع تقطع الصوت أثناء السحب
+        final now = DateTime.now();
+        if (now.difference(_lastSeekPush).inMilliseconds >= 160) {
+          _lastSeekPush = now;
+          widget.player.seek(_targetSeekPos);
+        }
+
+        final diffSec =
+            (_targetSeekPos.inSeconds - _seekStartPos.inSeconds);
+        final diffSign = diffSec >= 0 ? '+${diffSec}s' : '${diffSec}s';
+        _showHud(
+          '${_formatDuration(_targetSeekPos)} ($diffSign)',
+          diffSec >= 0
+              ? Icons.fast_forward_rounded
+              : Icons.fast_rewind_rounded,
+        );
+      },
+      onHorizontalDragEnd: (_) async {
+        if (_isHorizontalDragging) {
+          _isHorizontalDragging = false;
+          if (widget.player.state.duration > Duration.zero) {
+            await widget.player.seek(_targetSeekPos);
+          }
+        }
+        _hideHudDelayed();
+      },
+      onHorizontalDragCancel: () {
+        _isHorizontalDragging = false;
+        _hideHudDelayed();
+      },
+      child: Stack(
+        children: [
+          widget.child,
+          if (_isHolding2x)
+            Positioned(
+              top: 56,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.black87,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: accent),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.fast_forward_rounded, color: accent, size: 18),
+                      const SizedBox(width: 6),
+                      const Text(
+                        '2.0x Speed',
+                        style: TextStyle(
+                            color: Colors.white, fontWeight: FontWeight.bold),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          if (_hudText != null && _hudIcon != null)
+            Center(
+              child: _hudProgress != null
+                  ? KawlaniSnakeVessel(
+                      icon: _hudIcon!,
+                      label: _hudText!,
+                      ratio: _hudProgress!,
+                      isBoost: _hudIsBoost,
+                    )
+                  : Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 14, vertical: 6),
+                          horizontal: 20, vertical: 14),
                       decoration: BoxDecoration(
-                        color: Colors.black87,
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: accent),
+                        color: Colors.black.withValues(alpha: 0.78),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: accent.withValues(alpha: 0.45),
+                        ),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.fast_forward_rounded,
-                              color: accent, size: 18),
-                          const SizedBox(width: 6),
-                          const Text(
-                            '2x Speed',
-                            style: TextStyle(
+                          Icon(_hudIcon, color: accent, size: 24),
+                          const SizedBox(width: 10),
+                          Text(
+                            _hudText!,
+                            style: const TextStyle(
                               color: Colors.white,
+                              fontSize: 16,
                               fontWeight: FontWeight.bold,
-                              fontSize: 13,
                             ),
                           ),
                         ],
                       ),
                     ),
-                  ),
-                ),
-              if (_hudLabel != null)
-                Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 20, vertical: 14),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.78),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: indicatorColor.withValues(alpha: 0.6),
-                      ),
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(_hudIcon, color: indicatorColor, size: 32),
-                        const SizedBox(height: 8),
-                        Text(
-                          _hudLabel!,
-                          style: TextStyle(
-                            color: _hudColor ?? Colors.white,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 15,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        );
-      },
+            ),
+        ],
+      ),
     );
   }
 }

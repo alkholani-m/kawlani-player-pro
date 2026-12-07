@@ -1,5 +1,6 @@
 ﻿import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
@@ -7,6 +8,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../main.dart';
+import '../screens/settings_screen.dart';
 
 enum MediaSortOption { date, name, size }
 
@@ -19,6 +21,20 @@ enum FolderCategory {
   screenshots,
   movies,
   standard,
+}
+
+class BgAudioQueueItem {
+  final String id;
+  final String title;
+  String? filePath;
+  final AssetEntity? asset;
+
+  BgAudioQueueItem({
+    required this.id,
+    required this.title,
+    this.filePath,
+    this.asset,
+  });
 }
 
 class RecentVideoItem {
@@ -75,6 +91,11 @@ class MediaProvider extends ChangeNotifier {
   static const String _sortOptionKey = 'kawlani_sort_option';
   static const String _sortAscKey = 'kawlani_sort_asc';
 
+  static const MethodChannel _bgAudioChannel =
+      MethodChannel('com.alkawlani.kawlani_player/background_audio');
+  static const MethodChannel _shareChannel =
+      MethodChannel('com.alkawlani.kawlani_player/share');
+
   static Player? activeGlobalPlayer;
 
   static Future<void> registerAndStopPreviousPlayer(Player nextPlayer) async {
@@ -100,6 +121,17 @@ class MediaProvider extends ChangeNotifier {
       globalCrashNotifier.value = 'RELEASE PLAYER ERROR:\n$e\n\n$st';
     }
   }
+
+  // محرك الصوت الخلفي المستقل (يبقى شغالاً أثناء تصفح التطبيق أو قفل الشاشة)
+  Player? _bgAudioPlayer;
+  List<BgAudioQueueItem> _bgQueue = [];
+  int _bgIndex = 0;
+  bool isBgAudioPlaying = false;
+  bool bgAudioActive = false;
+  bool bgLooping = false;
+  bool bgAutoContinue = true;
+  String bgCurrentTitle = '';
+  String bgCurrentPath = '';
 
   bool isLoading = true;
   bool isLoadingMoreVideos = false;
@@ -128,7 +160,7 @@ class MediaProvider extends ChangeNotifier {
   final Map<String, int> assetFileSizes = {};
   final Set<String> _loadingThumbnails = <String>{};
   int _activeThumbJobs = 0;
-  static const int _maxConcurrentThumbJobs = 3;
+  static const int _maxConcurrentThumbJobs = 4;
 
   String searchQuery = '';
   bool isGridView = false;
@@ -159,6 +191,236 @@ class MediaProvider extends ChangeNotifier {
     _attachRealtimeMediaWatcher();
   }
 
+  // --- إدارة الصوت المستقل في الخلفية ---
+  void attachBgNotificationHandler() {
+    _bgAudioChannel.setMethodCallHandler(_handleBgNotificationCall);
+  }
+
+  Future<dynamic> _handleBgNotificationCall(MethodCall call) async {
+    switch (call.method) {
+      case 'onNotificationPrevious':
+        if (_bgQueue.isNotEmpty && _bgIndex > 0) {
+          await _playBgIndex(_bgIndex - 1);
+        }
+        break;
+      case 'onNotificationTogglePlay':
+        if (_bgAudioPlayer != null) {
+          if (_bgAudioPlayer!.state.playing) {
+            await _bgAudioPlayer!.pause();
+            isBgAudioPlaying = false;
+          } else {
+            await _bgAudioPlayer!.play();
+            isBgAudioPlaying = true;
+          }
+          await _syncBgServiceNotification();
+          notifyListeners();
+        }
+        break;
+      case 'onNotificationNext':
+        if (_bgQueue.isNotEmpty && _bgIndex < _bgQueue.length - 1) {
+          await _playBgIndex(_bgIndex + 1);
+        }
+        break;
+      case 'onNotificationModeChanged':
+        final args = call.arguments as Map?;
+        bgLooping = (args?['loop'] as bool?) ?? bgLooping;
+        bgAutoContinue = (args?['autoContinue'] as bool?) ?? bgAutoContinue;
+        await _bgAudioPlayer?.setPlaylistMode(
+          bgLooping ? PlaylistMode.single : PlaylistMode.none,
+        );
+        await _syncBgServiceNotification();
+        notifyListeners();
+        break;
+      case 'onNotificationClose':
+        await stopIndependentBackgroundAudio();
+        break;
+    }
+  }
+
+  Future<void> startIndependentBackgroundAudio({
+    required String filePath,
+    required String title,
+    required String mediaId,
+    List<BgAudioQueueItem> queue = const [],
+    int startIndex = 0,
+    int initialPositionMs = 0,
+    bool isLooping = false,
+    bool autoContinue = true,
+  }) async {
+    attachBgNotificationHandler();
+
+    _bgQueue = queue.isNotEmpty
+        ? queue
+        : [BgAudioQueueItem(id: mediaId, title: title, filePath: filePath)];
+    _bgIndex = startIndex.clamp(0, _bgQueue.length - 1);
+    _bgQueue[_bgIndex].filePath = filePath;
+
+    bgLooping = isLooping;
+    bgAutoContinue = autoContinue;
+    bgCurrentTitle = title;
+    bgCurrentPath = filePath;
+    bgAudioActive = true;
+    isBgAudioPlaying = true;
+
+    _bgAudioPlayer ??= Player();
+    await registerAndStopPreviousPlayer(_bgAudioPlayer!);
+
+    _bgAudioPlayer!.stream.completed.listen((completed) async {
+      if (!completed || !bgAudioActive) return;
+      if (bgLooping) {
+        await _bgAudioPlayer?.seek(Duration.zero);
+        await _bgAudioPlayer?.play();
+      } else if (bgAutoContinue && _bgIndex < _bgQueue.length - 1) {
+        await _playBgIndex(_bgIndex + 1);
+      }
+    });
+
+    _bgAudioPlayer!.stream.playing.listen((playing) {
+      if (!bgAudioActive) return;
+      isBgAudioPlaying = playing;
+      notifyListeners();
+    });
+
+    await _bgAudioPlayer!.open(Media(filePath));
+    await _bgAudioPlayer!.setPlaylistMode(
+      bgLooping ? PlaylistMode.single : PlaylistMode.none,
+    );
+    if (initialPositionMs > 1500) {
+      await _bgAudioPlayer!.seek(Duration(milliseconds: initialPositionMs));
+    }
+
+    await _syncBgServiceNotification();
+    notifyListeners();
+  }
+
+  Future<void> _playBgIndex(int index) async {
+    if (index < 0 || index >= _bgQueue.length || _bgAudioPlayer == null) return;
+    _bgIndex = index;
+    final item = _bgQueue[index];
+    String? path = item.filePath;
+    if ((path == null || path.isEmpty) && item.asset != null) {
+      path = await resolveEntityPathFast(item.asset!);
+      item.filePath = path;
+    }
+    if (path == null || path.isEmpty) return;
+
+    bgCurrentTitle = item.title;
+    bgCurrentPath = path;
+    isBgAudioPlaying = true;
+    await _bgAudioPlayer!.open(Media(path));
+    await _syncBgServiceNotification();
+    notifyListeners();
+  }
+
+  Future<void> _syncBgServiceNotification() async {
+    try {
+      await _bgAudioChannel.invokeMethod('startBackgroundAudio', {
+        'title': bgCurrentTitle,
+        'path': bgCurrentPath,
+        'loop': bgLooping,
+        'autoContinue': bgAutoContinue,
+        'isPlaying': isBgAudioPlaying,
+        'accentColor':
+            AppThemeController.activeTheme.value.primaryColor.toARGB32(),
+      });
+    } catch (_) {}
+  }
+
+  Future<void> stopIndependentBackgroundAudio() async {
+    bgAudioActive = false;
+    isBgAudioPlaying = false;
+    try {
+      await _bgAudioPlayer?.pause();
+      await _bgAudioPlayer?.stop();
+    } catch (_) {}
+    try {
+      await _bgAudioChannel.invokeMethod('stopBackgroundAudio');
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  // --- حذف ومشاركة الملفات المفردة والمتعددة ---
+  Future<bool> deleteMediaAssets(List<AssetEntity> entities) async {
+    if (entities.isEmpty) return false;
+    try {
+      final ids = entities.map((e) => e.id).toList();
+      final deletedIds = await PhotoManager.editor.deleteWithIds(ids);
+
+      // حذف احتياطي مباشر إذا بقي أي ملف
+      for (final e in entities) {
+        if (!deletedIds.contains(e.id)) {
+          try {
+            final f = await e.file;
+            if (f != null && await f.exists()) {
+              await f.delete();
+            }
+          } catch (_) {}
+        }
+        allVideos.removeWhere((v) => v.id == e.id);
+        allAudios.removeWhere((a) => a.id == e.id);
+        recentlyWatched.removeWhere((r) => r.id == e.id);
+        thumbnailCache.remove(e.id);
+        resolvedPathCache.remove(e.id);
+      }
+
+      notifyListeners();
+      // تحديث العدادات بهدوء
+      // ignore: unawaited_futures
+      loadMedia(silent: true);
+      return true;
+    } catch (e, st) {
+      globalCrashNotifier.value = 'DELETE MEDIA ERROR:\n$e\n\n$st';
+      return false;
+    }
+  }
+
+  Future<void> shareMultipleAssets(List<AssetEntity> entities) async {
+    if (entities.isEmpty) return;
+    try {
+      final paths = <String>[];
+      for (final e in entities) {
+        final p = await resolveEntityPathFast(e);
+        if (p != null && p.isNotEmpty) {
+          paths.add(p);
+        }
+      }
+      if (paths.isEmpty) return;
+      if (paths.length == 1) {
+        await _shareChannel.invokeMethod('shareFile', {
+          'path': paths.first,
+          'title': entities.first.title ?? 'Share Media',
+        });
+      } else {
+        await _shareChannel.invokeMethod('shareMultipleFiles', {
+          'paths': paths,
+          'title': 'مشاركة ${paths.length} ملفات',
+        });
+      }
+    } catch (e) {
+      globalCrashNotifier.value = 'SHARE MULTIPLE ERROR:\n$e';
+    }
+  }
+
+  Future<int> calculateTotalSizeBytes(List<AssetEntity> entities) async {
+    int total = 0;
+    for (final e in entities) {
+      final cached = assetFileSizes[e.id];
+      if (cached != null && cached > 0) {
+        total += cached;
+        continue;
+      }
+      try {
+        final f = await e.file;
+        if (f != null && await f.exists()) {
+          final len = await f.length();
+          assetFileSizes[e.id] = len;
+          total += len;
+        }
+      } catch (_) {}
+    }
+    return total;
+  }
+
   void _attachRealtimeMediaWatcher() {
     if (_observerAttached) return;
     _observerAttached = true;
@@ -176,6 +438,7 @@ class MediaProvider extends ChangeNotifier {
   @override
   void dispose() {
     _realtimeDebounce?.cancel();
+    _bgAudioPlayer?.dispose();
     super.dispose();
   }
 
@@ -256,24 +519,32 @@ class MediaProvider extends ChangeNotifier {
     }
   }
 
-  Future<Uint8List?> getThumbnailForEntity(AssetEntity entity) async {
-    final cached = thumbnailCache[entity.id];
+  // جلب صورة مصغرة موثوقة للفيديوهات العادية وللفيديوهات الأخيرة حتى لو لم تكن في الدفعة الأولى
+  Future<Uint8List?> getThumbnailByIdOrEntity({
+    required String videoId,
+    AssetEntity? entity,
+  }) async {
+    final cached = thumbnailCache[videoId];
     if (cached != null) return cached;
-    if (_loadingThumbnails.contains(entity.id)) return null;
+    if (videoId.isEmpty || _loadingThumbnails.contains(videoId)) return null;
     if (_activeThumbJobs >= _maxConcurrentThumbJobs) return null;
 
-    _loadingThumbnails.add(entity.id);
+    _loadingThumbnails.add(videoId);
     _activeThumbJobs++;
     try {
-      final bytes = await entity.thumbnailDataWithSize(
-        const ThumbnailSize(220, 128),
-        quality: 70,
+      AssetEntity? targetEntity = entity;
+      targetEntity ??= await AssetEntity.fromId(videoId);
+      if (targetEntity == null) return null;
+
+      final bytes = await targetEntity.thumbnailDataWithSize(
+        const ThumbnailSize(240, 140),
+        quality: 75,
       );
       if (bytes != null && bytes.isNotEmpty) {
-        if (thumbnailCache.length > 250) {
+        if (thumbnailCache.length > 300) {
           thumbnailCache.remove(thumbnailCache.keys.first);
         }
-        thumbnailCache[entity.id] = bytes;
+        thumbnailCache[videoId] = bytes;
         notifyListeners();
         return bytes;
       }
@@ -281,7 +552,7 @@ class MediaProvider extends ChangeNotifier {
     } catch (_) {
       return null;
     } finally {
-      _loadingThumbnails.remove(entity.id);
+      _loadingThumbnails.remove(videoId);
       _activeThumbJobs = (_activeThumbJobs - 1).clamp(0, 10);
     }
   }
@@ -420,7 +691,6 @@ class MediaProvider extends ChangeNotifier {
               cleanFolders.add(path);
               counts[path.id] = count;
 
-              // قراءة سريعة لأحدث 6 فيديوهات فقط لمعرفة المسار وشارة NEW دون فتح الملفات
               final sampleAssets =
                   await path.getAssetListPaged(page: 0, size: 6);
               final relPath = sampleAssets.isNotEmpty
@@ -460,7 +730,14 @@ class MediaProvider extends ChangeNotifier {
       folderSubtitles = subtitles;
       folderCategories = categories;
 
-      // تحميل الصوتيات بدفعة خفيفة (أول 120 ملف صوتي)
+      // تحميل صور الفيديوهات الأخيرة مسبقاً لضمان ظهورها دائماً
+      for (final recent in recentlyWatched.take(8)) {
+        if (recent.id.isNotEmpty && !thumbnailCache.containsKey(recent.id)) {
+          // ignore: unawaited_futures
+          getThumbnailByIdOrEntity(videoId: recent.id);
+        }
+      }
+
       final audioPaths = await PhotoManager.getAssetPathList(
         type: RequestType.audio,
         hasAll: true,
@@ -471,7 +748,7 @@ class MediaProvider extends ChangeNotifier {
         if (audioCount > 0) {
           allAudios = await audioPaths.first.getAssetListPaged(
             page: 0,
-            size: audioCount < 120 ? audioCount : 120,
+            size: audioCount < 150 ? audioCount : 150,
           );
         }
       }
@@ -559,6 +836,11 @@ class MediaProvider extends ChangeNotifier {
 
   void setSearchQuery(String query) {
     searchQuery = query;
+    // إذا كان هناك بحث ولم نحمّل بقية الفيديوهات بعد، حمّل دفعة إضافية للبحث
+    if (query.trim().isNotEmpty && hasMoreVideos && allVideos.length < 300) {
+      // ignore: unawaited_futures
+      loadMoreVideos();
+    }
     notifyListeners();
   }
 
@@ -572,6 +854,10 @@ class MediaProvider extends ChangeNotifier {
     recentlyWatched.insert(0, item);
     if (recentlyWatched.length > 15) {
       recentlyWatched = recentlyWatched.sublist(0, 15);
+    }
+    if (item.id.isNotEmpty && !thumbnailCache.containsKey(item.id)) {
+      // ignore: unawaited_futures
+      getThumbnailByIdOrEntity(videoId: item.id);
     }
     notifyListeners();
 

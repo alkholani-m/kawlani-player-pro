@@ -251,10 +251,16 @@ class KawlaniMediaService : Service() {
             PendingIntent.getActivity(this, 0, openAppIntent, flags)
         } else null
 
-        val modeSymbol = when {
-            isLooping -> "🔁"
-            autoContinue -> "⏭"
-            else -> "⏹"
+        val modeTitle = when {
+            isLooping -> "🔂 تكرار (1)"
+            autoContinue -> "⏭ متواصل"
+            else -> "⏹ إيقاف بعده"
+        }
+
+        val modeIcon = when {
+            isLooping -> android.R.drawable.ic_popup_sync
+            autoContinue -> android.R.drawable.ic_media_ff
+            else -> android.R.drawable.ic_media_pause
         }
 
         val stateBuilder = PlaybackState.Builder()
@@ -274,7 +280,7 @@ class KawlaniMediaService : Service() {
 
         val metaBuilder = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
-            .putString(MediaMetadata.METADATA_KEY_ARTIST, "KAWLANI Player")
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, "KAWLANI Player • $modeTitle")
         if (currentThumb != null) {
             metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, currentThumb)
         }
@@ -294,7 +300,7 @@ class KawlaniMediaService : Service() {
         builder
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(currentTitle)
-            .setContentText("KAWLANI Player")
+            .setContentText("KAWLANI Player • $modeTitle")
             .setContentIntent(contentPending)
             .setColor(dominantColor)
             .setColorized(true)
@@ -305,35 +311,35 @@ class KawlaniMediaService : Service() {
             .addAction(
                 Notification.Action.Builder(
                     android.R.drawable.ic_media_previous,
-                    "⏮",
+                    "⏮ السابق",
                     pendingAction(ACTION_PREV, 1)
                 ).build()
             )
             .addAction(
                 Notification.Action.Builder(
                     if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-                    if (isPlaying) "⏸" else "▶",
+                    if (isPlaying) "⏸ إيقاف" else "▶ تشغيل",
                     pendingAction(ACTION_TOGGLE_PLAY, 2)
                 ).build()
             )
             .addAction(
                 Notification.Action.Builder(
                     android.R.drawable.ic_media_next,
-                    "⏭",
+                    "⏭ التالي",
                     pendingAction(ACTION_NEXT, 3)
                 ).build()
             )
             .addAction(
                 Notification.Action.Builder(
-                    android.R.drawable.ic_menu_rotate,
-                    modeSymbol,
+                    modeIcon,
+                    modeTitle,
                     pendingAction(ACTION_CYCLE_MODE, 4)
                 ).build()
             )
             .addAction(
                 Notification.Action.Builder(
                     android.R.drawable.ic_menu_close_clear_cancel,
-                    "✕",
+                    "✕ إغلاق",
                     pendingAction(ACTION_CLOSE, 5)
                 ).build()
             )
