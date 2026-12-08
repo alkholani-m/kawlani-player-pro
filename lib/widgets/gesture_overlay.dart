@@ -12,8 +12,9 @@ class KawlaniGestureOverlay extends StatefulWidget {
   final bool isScreenLocked;
   final double currentVolumePercent;
   final VoidCallback onToggleControls;
+  final VoidCallback onTogglePlayPause;
   final ValueChanged<double> onVolumeBoostChanged;
-  final ValueChanged<bool> onHoldSpeedChanged;
+  final ValueChanged<double?> onHoldSpeedChanged;
 
   const KawlaniGestureOverlay({
     super.key,
@@ -22,6 +23,7 @@ class KawlaniGestureOverlay extends StatefulWidget {
     required this.isScreenLocked,
     required this.currentVolumePercent,
     required this.onToggleControls,
+    required this.onTogglePlayPause,
     required this.onVolumeBoostChanged,
     required this.onHoldSpeedChanged,
   });
@@ -34,11 +36,21 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
   static const _volumeChannel =
       MethodChannel('com.alkawlani.kawlani_player/system_volume');
 
+  static const List<double> _holdSpeedLevels = [2.0, 2.2, 2.5, 3.0];
+
   String? _hudText;
   IconData? _hudIcon;
   double? _hudProgress;
   bool _hudIsBoost = false;
-  bool _isHolding2x = false;
+
+  // حالة الضغط المستمر والسرعة المدرجة
+  bool _isHoldingSpeed = false;
+  int _holdSpeedIndex = 0;
+  double _holdStartX = 0.0;
+
+  // حالة التقديم/الترجيع التراكمي السريع (+10s -> +20s -> +30s...)
+  int _cumulativeSeekSeconds = 0;
+  Timer? _cumulativeResetTimer;
 
   double _brightness = 0.5;
   double _volumePercent = 100.0;
@@ -67,6 +79,7 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
   @override
   void dispose() {
     _hudHideTimer?.cancel();
+    _cumulativeResetTimer?.cancel();
     super.dispose();
   }
 
@@ -94,9 +107,9 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
     });
   }
 
-  void _hideHudDelayed() {
+  void _hideHudDelayed({int ms = 550}) {
     _hudHideTimer?.cancel();
-    _hudHideTimer = Timer(const Duration(milliseconds: 550), () {
+    _hudHideTimer = Timer(Duration(milliseconds: ms), () {
       if (mounted) {
         setState(() {
           _hudText = null;
@@ -105,6 +118,44 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
           _hudIsBoost = false;
         });
       }
+    });
+  }
+
+  Future<void> _applyStepSeek(int stepSeconds) async {
+    _cumulativeResetTimer?.cancel();
+
+    // إذا كان نفس الاتجاه يضيف +10s تراكمياً، وإذا عكس الاتجاه يبدأ من جديد
+    if ((stepSeconds > 0 && _cumulativeSeekSeconds >= 0) ||
+        (stepSeconds < 0 && _cumulativeSeekSeconds <= 0)) {
+      _cumulativeSeekSeconds += stepSeconds;
+    } else {
+      _cumulativeSeekSeconds = stepSeconds;
+    }
+
+    final current = widget.player.state.position;
+    final duration = widget.player.state.duration;
+    final target = current + Duration(seconds: stepSeconds);
+    final clamped = target < Duration.zero
+        ? Duration.zero
+        : (duration > Duration.zero && target > duration
+            ? duration
+            : target);
+
+    // تمرير سريع فوري
+    await widget.player.seek(clamped);
+
+    final isForward = _cumulativeSeekSeconds > 0;
+    final label = isForward
+        ? '+${_cumulativeSeekSeconds}s  >>'
+        : '<<  ${_cumulativeSeekSeconds}s';
+    _showHud(
+      label,
+      isForward ? Icons.fast_forward_rounded : Icons.fast_rewind_rounded,
+    );
+
+    _cumulativeResetTimer = Timer(const Duration(milliseconds: 900), () {
+      _cumulativeSeekSeconds = 0;
+      _hideHudDelayed(ms: 250);
     });
   }
 
@@ -122,39 +173,75 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: widget.onToggleControls,
-      onLongPressStart: (_) {
+      onTapUp: (details) async {
+        // إذا كان المستخدم في سلسلة تقديم/ترجيع سريع (+10 -> +20 -> +30)، أي نقرة إضافية تزيد 10 ثوانٍ فوراً
+        if (!widget.isScreenLocked && _cumulativeSeekSeconds != 0) {
+          final dx = details.localPosition.dx;
+          if (_cumulativeSeekSeconds > 0 && dx > width * 0.5) {
+            await _applyStepSeek(10);
+            return;
+          } else if (_cumulativeSeekSeconds < 0 && dx < width * 0.5) {
+            await _applyStepSeek(-10);
+            return;
+          }
+        }
+        widget.onToggleControls();
+      },
+      onLongPressStart: (details) {
         if (widget.isScreenLocked) return;
-        setState(() => _isHolding2x = true);
-        widget.onHoldSpeedChanged(true);
+        setState(() {
+          _isHoldingSpeed = true;
+          _holdSpeedIndex = 0;
+          _holdStartX = details.localPosition.dx;
+        });
+        widget.onHoldSpeedChanged(_holdSpeedLevels[0]);
+      },
+      onLongPressMoveUpdate: (details) {
+        if (!_isHoldingSpeed || widget.isScreenLocked) return;
+        final deltaX = details.localPosition.dx - _holdStartX;
+        // كل 42 بكسل سحب لليمين يرفع درجة السرعة (2.0 -> 2.2 -> 2.5 -> 3.0)
+        final stepOffset = (deltaX / 42).round();
+        final nextIndex =
+            stepOffset.clamp(0, _holdSpeedLevels.length - 1);
+        if (nextIndex != _holdSpeedIndex) {
+          setState(() => _holdSpeedIndex = nextIndex);
+          widget.onHoldSpeedChanged(_holdSpeedLevels[nextIndex]);
+        }
       },
       onLongPressEnd: (_) {
-        if (!_isHolding2x) return;
-        setState(() => _isHolding2x = false);
-        widget.onHoldSpeedChanged(false);
+        if (!_isHoldingSpeed) return;
+        setState(() {
+          _isHoldingSpeed = false;
+          _holdSpeedIndex = 0;
+        });
+        widget.onHoldSpeedChanged(null);
       },
       onDoubleTapDown: (details) async {
         if (widget.isScreenLocked) return;
-        final isRight = details.localPosition.dx > width / 2;
-        final current = widget.player.state.position;
-        final duration = widget.player.state.duration;
-        final target = isRight
-            ? current + const Duration(seconds: 10)
-            : current - const Duration(seconds: 10);
-        final clamped = target < Duration.zero
-            ? Duration.zero
-            : (duration > Duration.zero && target > duration
-                ? duration
-                : target);
-        await widget.player.seek(clamped);
-        _showHud(
-          isRight ? '+10s  >>' : '<<  -10s',
-          isRight ? Icons.fast_forward_rounded : Icons.fast_rewind_rounded,
-        );
-        _hideHudDelayed();
+        final dx = details.localPosition.dx;
+
+        // تقسيم الشاشة إلى 3 مناطق: يسار (-10s) | منتصف (إيقاف/تشغيل) | يمين (+10s)
+        if (dx < width * 0.34) {
+          await _applyStepSeek(-10);
+        } else if (dx > width * 0.66) {
+          await _applyStepSeek(10);
+        } else {
+          _cumulativeSeekSeconds = 0;
+          widget.onTogglePlayPause();
+          final willPlay = !widget.player.state.playing;
+          _showHud(
+            willPlay ? 'تشغيل' : 'إيقاف مؤقت',
+            willPlay ? Icons.play_arrow_rounded : Icons.pause_rounded,
+          );
+          _hideHudDelayed(ms: 500);
+        }
       },
       onVerticalDragUpdate: (details) async {
-        if (widget.isScreenLocked || _isHorizontalDragging) return;
+        if (widget.isScreenLocked ||
+            _isHorizontalDragging ||
+            _isHoldingSpeed) {
+          return;
+        }
         final isLeftSide = details.localPosition.dx < width / 2;
         final delta = -details.delta.dy / 260;
 
@@ -203,9 +290,8 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
         }
       },
       onVerticalDragEnd: (_) => _hideHudDelayed(),
-      // إصلاح التمرير الأفقي في الوضعين العمودي والأفقي دون ارتعاش للصوت
       onHorizontalDragStart: (details) {
-        if (widget.isScreenLocked) return;
+        if (widget.isScreenLocked || _isHoldingSpeed) return;
         _isHorizontalDragging = true;
         _seekStartPos = widget.player.state.position;
         _targetSeekPos = _seekStartPos;
@@ -215,7 +301,6 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
         final duration = widget.player.state.duration;
         if (duration <= Duration.zero) return;
 
-        // حساس للمسافة الأفقية الحقيقية سواء كان الهاتف عمودياً أو بالعرض
         final totalSeconds = duration.inSeconds.clamp(15, 7200);
         final sensitivity = (totalSeconds * 0.45).clamp(25.0, 180.0);
         final deltaSeconds = (details.delta.dx / width) * sensitivity;
@@ -224,9 +309,8 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
             .clamp(0, duration.inMilliseconds);
         _targetSeekPos = Duration(milliseconds: nextMs);
 
-        // تمرير محكوم بفاصل زمني يمنع تقطع الصوت أثناء السحب
         final now = DateTime.now();
-        if (now.difference(_lastSeekPush).inMilliseconds >= 160) {
+        if (now.difference(_lastSeekPush).inMilliseconds >= 120) {
           _lastSeekPush = now;
           widget.player.seek(_targetSeekPos);
         }
@@ -257,30 +341,57 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
       child: Stack(
         children: [
           widget.child,
-          if (_isHolding2x)
+          // شريط السرعة المدرّج عند الضغط المستمر والتمرير (2.0x | 2.2x | 2.5x | 3.0x)
+          if (_isHoldingSpeed)
             Positioned(
-              top: 56,
+              top: 32,
               left: 0,
               right: 0,
               child: Center(
                 child: Container(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   decoration: BoxDecoration(
-                    color: Colors.black87,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: accent),
+                    color: Colors.black.withValues(alpha: 0.85),
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: accent, width: 1.4),
+                    boxShadow: [
+                      BoxShadow(
+                        color: accent.withValues(alpha: 0.3),
+                        blurRadius: 12,
+                      ),
+                    ],
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(Icons.fast_forward_rounded, color: accent, size: 18),
                       const SizedBox(width: 6),
-                      const Text(
-                        '2.0x Speed',
-                        style: TextStyle(
-                            color: Colors.white, fontWeight: FontWeight.bold),
-                      ),
+                      ...List.generate(_holdSpeedLevels.length, (i) {
+                        final lvl = _holdSpeedLevels[i];
+                        final active = i == _holdSpeedIndex;
+                        return AnimatedContainer(
+                          duration: const Duration(milliseconds: 120),
+                          margin: const EdgeInsets.symmetric(horizontal: 2),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 9, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: active ? accent : Colors.transparent,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Text(
+                            '${lvl}x',
+                            style: TextStyle(
+                              color: active ? Colors.black : Colors.white70,
+                              fontWeight: FontWeight.w900,
+                              fontSize: 12,
+                            ),
+                          ),
+                        );
+                      }),
+                      const SizedBox(width: 6),
+                      const Icon(Icons.swipe_right_rounded,
+                          color: Colors.white54, size: 15),
                     ],
                   ),
                 ),

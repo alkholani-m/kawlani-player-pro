@@ -1,98 +1,98 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import '../screens/settings_screen.dart';
 
 class PatternLockPad extends StatefulWidget {
-  final Color accentColor;
-  final bool isError;
   final ValueChanged<List<int>> onPatternCompleted;
+  final ValueChanged<List<int>>? onPatternChanged;
+  final Color? accentColor;
+  final bool hasError;
+  final bool isError;
+  final double size;
 
   const PatternLockPad({
     super.key,
-    required this.accentColor,
     required this.onPatternCompleted,
+    this.onPatternChanged,
+    this.accentColor,
+    this.hasError = false,
     this.isError = false,
+    this.size = 270,
   });
 
   @override
-  State<PatternLockPad> createState() => _PatternLockPadState();
+  State<PatternLockPad> createState() => PatternLockPadState();
 }
 
-class _PatternLockPadState extends State<PatternLockPad> {
-  final List<int> _selectedIndices = [];
-  Offset? _currentDragOffset;
+class PatternLockPadState extends State<PatternLockPad> {
+  final List<int> _selectedDots = [];
+  Offset? _currentDragPos;
 
-  static const double _padSize = 260.0;
-  static const double _hitRadius = 32.0;
+  void clearPattern() {
+    setState(() {
+      _selectedDots.clear();
+      _currentDragPos = null;
+    });
+    widget.onPatternChanged?.call(const []);
+  }
 
-  Offset _dotCenter(int index) {
+  List<int> get currentPattern => List<int>.unmodifiable(_selectedDots);
+
+  Offset _dotCenter(int index, double cellSize) {
     final row = index ~/ 3;
     final col = index % 3;
-    final cell = _padSize / 3.0;
-    return Offset(col * cell + cell / 2.0, row * cell + cell / 2.0);
+    return Offset(
+      col * cellSize + cellSize / 2,
+      row * cellSize + cellSize / 2,
+    );
   }
 
-  void _checkHit(Offset localPos) {
-    for (int i = 0; i < 9; i++) {
-      if (_selectedIndices.contains(i)) continue;
-      final center = _dotCenter(i);
-      if ((localPos - center).distance <= _hitRadius) {
-        HapticFeedback.selectionClick();
-        setState(() {
-          _selectedIndices.add(i);
-        });
-        break;
-      }
-    }
-  }
-
-  void _onPanStart(DragStartDetails details) {
+  void _handleTouch(Offset localPos, double cellSize) {
     setState(() {
-      _selectedIndices.clear();
-      _currentDragOffset = details.localPosition;
-    });
-    _checkHit(details.localPosition);
-  }
-
-  void _onPanUpdate(DragUpdateDetails details) {
-    setState(() {
-      _currentDragOffset = details.localPosition;
-    });
-    _checkHit(details.localPosition);
-  }
-
-  void _onPanEnd(DragEndDetails details) {
-    final result = List<int>.from(_selectedIndices);
-    setState(() {
-      _currentDragOffset = null;
-    });
-    if (result.isNotEmpty) {
-      widget.onPatternCompleted(result);
-    }
-    Future<void>.delayed(const Duration(milliseconds: 350), () {
-      if (mounted) {
-        setState(() => _selectedIndices.clear());
+      _currentDragPos = localPos;
+      for (int i = 0; i < 9; i++) {
+        if (_selectedDots.contains(i)) continue;
+        final center = _dotCenter(i, cellSize);
+        if ((localPos - center).distance <= cellSize * 0.34) {
+          _selectedDots.add(i);
+          widget.onPatternChanged?.call(List<int>.from(_selectedDots));
+        }
       }
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    final activeColor =
-        widget.isError ? Colors.redAccent : widget.accentColor;
+    final errored = widget.hasError || widget.isError;
+    final accent = errored
+        ? Colors.redAccent
+        : (widget.accentColor ??
+            AppThemeController.activeTheme.value.primaryColor);
+    final cellSize = widget.size / 3;
 
     return GestureDetector(
-      onPanStart: _onPanStart,
-      onPanUpdate: _onPanUpdate,
-      onPanEnd: _onPanEnd,
+      behavior: HitTestBehavior.opaque,
+      onPanStart: (details) {
+        _selectedDots.clear();
+        _handleTouch(details.localPosition, cellSize);
+      },
+      onPanUpdate: (details) {
+        _handleTouch(details.localPosition, cellSize);
+      },
+      onPanEnd: (_) {
+        setState(() => _currentDragPos = null);
+        if (_selectedDots.isNotEmpty) {
+          widget.onPatternCompleted(List<int>.from(_selectedDots));
+        }
+      },
       child: SizedBox(
-        width: _padSize,
-        height: _padSize,
+        width: widget.size,
+        height: widget.size,
         child: CustomPaint(
           painter: _PatternPainter(
-            selectedIndices: _selectedIndices,
-            currentDragOffset: _currentDragOffset,
-            activeColor: activeColor,
-            dotCenterBuilder: _dotCenter,
+            selectedDots: _selectedDots,
+            dragPos: _currentDragPos,
+            accent: accent,
+            cellSize: cellSize,
           ),
         ),
       ),
@@ -101,67 +101,91 @@ class _PatternLockPadState extends State<PatternLockPad> {
 }
 
 class _PatternPainter extends CustomPainter {
-  final List<int> selectedIndices;
-  final Offset? currentDragOffset;
-  final Color activeColor;
-  final Offset Function(int) dotCenterBuilder;
+  final List<int> selectedDots;
+  final Offset? dragPos;
+  final Color accent;
+  final double cellSize;
 
   _PatternPainter({
-    required this.selectedIndices,
-    required this.currentDragOffset,
-    required this.activeColor,
-    required this.dotCenterBuilder,
+    required this.selectedDots,
+    required this.dragPos,
+    required this.accent,
+    required this.cellSize,
   });
+
+  Offset _dotCenter(int index) {
+    final row = index ~/ 3;
+    final col = index % 3;
+    return Offset(
+      col * cellSize + cellSize / 2,
+      row * cellSize + cellSize / 2,
+    );
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
-    final linePaint = Paint()
-      ..color = activeColor.withValues(alpha: 0.85)
-      ..strokeWidth = 4.5
-      ..strokeCap = StrokeCap.round
-      ..style = PaintingStyle.stroke;
+    if (selectedDots.isNotEmpty) {
+      final glowPaint = Paint()
+        ..color = accent.withValues(alpha: 0.32)
+        ..strokeWidth = 10.0
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..style = PaintingStyle.stroke;
 
-    // رسم الخطوط الواصلة بين النقاط المختارة
-    for (int i = 0; i < selectedIndices.length - 1; i++) {
-      final p1 = dotCenterBuilder(selectedIndices[i]);
-      final p2 = dotCenterBuilder(selectedIndices[i + 1]);
-      canvas.drawLine(p1, p2, linePaint);
-    }
+      final linePaint = Paint()
+        ..color = accent
+        ..strokeWidth = 4.2
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..style = PaintingStyle.stroke;
 
-    // رسم خط التتبع الحي نحو إصبع المستخدم
-    if (selectedIndices.isNotEmpty && currentDragOffset != null) {
-      final lastCenter = dotCenterBuilder(selectedIndices.last);
-      canvas.drawLine(lastCenter, currentDragOffset!, linePaint);
-    }
+      final path = Path();
+      final first = _dotCenter(selectedDots.first);
+      path.moveTo(first.dx, first.dy);
 
-    // رسم النقاط التسع بدون أرقام
-    for (int i = 0; i < 9; i++) {
-      final center = dotCenterBuilder(i);
-      final isSelected = selectedIndices.contains(i);
-
-      if (isSelected) {
-        final haloPaint = Paint()
-          ..color = activeColor.withValues(alpha: 0.22)
-          ..style = PaintingStyle.fill;
-        canvas.drawCircle(center, 24, haloPaint);
-
-        final ringPaint = Paint()
-          ..color = activeColor
-          ..strokeWidth = 2.2
-          ..style = PaintingStyle.stroke;
-        canvas.drawCircle(center, 24, ringPaint);
-      } else {
-        final outerRing = Paint()
-          ..color = Colors.white24
-          ..strokeWidth = 1.5
-          ..style = PaintingStyle.stroke;
-        canvas.drawCircle(center, 18, outerRing);
+      for (int i = 1; i < selectedDots.length; i++) {
+        final next = _dotCenter(selectedDots[i]);
+        path.lineTo(next.dx, next.dy);
       }
 
-      final corePaint = Paint()
-        ..color = isSelected ? activeColor : Colors.white70
-        ..style = PaintingStyle.fill;
-      canvas.drawCircle(center, isSelected ? 7.5 : 5.5, corePaint);
+      if (dragPos != null) {
+        path.lineTo(dragPos!.dx, dragPos!.dy);
+      }
+
+      canvas.drawPath(path, glowPaint);
+      canvas.drawPath(path, linePaint);
+    }
+
+    for (int i = 0; i < 9; i++) {
+      final center = _dotCenter(i);
+      final isSelected = selectedDots.contains(i);
+
+      if (isSelected) {
+        canvas.drawCircle(
+          center,
+          24,
+          Paint()..color = accent.withValues(alpha: 0.16),
+        );
+      }
+
+      canvas.drawCircle(
+        center,
+        isSelected ? 21 : 17,
+        Paint()
+          ..color = isSelected
+              ? accent
+              : Colors.white.withValues(alpha: 0.24)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = isSelected ? 2.4 : 1.5,
+      );
+
+      canvas.drawCircle(
+        center,
+        isSelected ? 7.5 : 4.5,
+        Paint()
+          ..color =
+              isSelected ? accent : Colors.white.withValues(alpha: 0.55),
+      );
     }
   }
 
