@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -90,6 +91,7 @@ class MediaProvider extends ChangeNotifier {
   static const String _recentVideosKey = 'kawlani_recent_videos';
   static const String _sortOptionKey = 'kawlani_sort_option';
   static const String _sortAscKey = 'kawlani_sort_asc';
+  static const String _pathMapCacheKey = 'kawlani_resolved_paths_v1';
 
   static const MethodChannel _bgAudioChannel =
       MethodChannel('com.alkawlani.kawlani_player/background_audio');
@@ -122,7 +124,6 @@ class MediaProvider extends ChangeNotifier {
     }
   }
 
-  // محرك الصوت الخلفي المستقل (يبقى شغالاً أثناء تصفح التطبيق أو قفل الشاشة)
   Player? _bgAudioPlayer;
   List<BgAudioQueueItem> _bgQueue = [];
   int _bgIndex = 0;
@@ -137,7 +138,7 @@ class MediaProvider extends ChangeNotifier {
   bool isLoadingMoreVideos = false;
   bool permissionDenied = false;
   String? errorDetails;
-  String diagnosticLog = 'جاري تهيئة المشغل...';
+  String diagnosticLog = 'جاري التشغيل السريع...';
 
   List<AssetPathEntity> videoFolders = [];
   Map<String, int> folderCounts = {};
@@ -148,7 +149,7 @@ class MediaProvider extends ChangeNotifier {
   AssetPathEntity? _allVideosPath;
   int _totalVideoCount = 0;
   int _loadedVideoPage = 0;
-  static const int _pageSize = 80;
+  static const int _pageSize = 60;
 
   List<AssetEntity> allVideos = [];
   List<AssetEntity> allAudios = [];
@@ -160,7 +161,8 @@ class MediaProvider extends ChangeNotifier {
   final Map<String, int> assetFileSizes = {};
   final Set<String> _loadingThumbnails = <String>{};
   int _activeThumbJobs = 0;
-  static const int _maxConcurrentThumbJobs = 4;
+  static const int _maxConcurrentThumbJobs = 3;
+  Directory? _diskThumbDir;
 
   String searchQuery = '';
   bool isGridView = false;
@@ -168,6 +170,7 @@ class MediaProvider extends ChangeNotifier {
   bool sortAscending = false;
 
   Timer? _realtimeDebounce;
+  Timer? _pathPersistDebounce;
   bool _observerAttached = false;
 
   bool get hasMoreVideos => allVideos.length < _totalVideoCount;
@@ -184,11 +187,51 @@ class MediaProvider extends ChangeNotifier {
   }
 
   Future<void> init() async {
+    await _initDiskCache();
     await _loadSortPrefs();
     await _loadSeenVideos();
     await _loadRecentHistory();
     await loadMedia(silent: false);
     _attachRealtimeMediaWatcher();
+  }
+
+  Future<void> _initDiskCache() async {
+    try {
+      final supportDir = await getApplicationSupportDirectory();
+      final thumbDir = Directory('${supportDir.path}/kawlani_thumbs');
+      if (!await thumbDir.exists()) {
+        await thumbDir.create(recursive: true);
+      }
+      _diskThumbDir = thumbDir;
+
+      final prefs = await SharedPreferences.getInstance();
+      final rawPaths = prefs.getString(_pathMapCacheKey);
+      if (rawPaths != null) {
+        final Map decoded = jsonDecode(rawPaths);
+        decoded.forEach((k, v) {
+          if (k is String && v is String && v.isNotEmpty) {
+            resolvedPathCache[k] = v;
+          }
+        });
+      }
+    } catch (_) {}
+  }
+
+  void _schedulePersistPaths() {
+    _pathPersistDebounce?.cancel();
+    _pathPersistDebounce = Timer(const Duration(seconds: 3), () async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final trimmed = <String, String>{};
+        int count = 0;
+        for (final entry in resolvedPathCache.entries) {
+          trimmed[entry.key] = entry.value;
+          count++;
+          if (count >= 400) break;
+        }
+        await prefs.setString(_pathMapCacheKey, jsonEncode(trimmed));
+      } catch (_) {}
+    });
   }
 
   // --- إدارة الصوت المستقل في الخلفية ---
@@ -339,14 +382,12 @@ class MediaProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  // --- حذف ومشاركة الملفات المفردة والمتعددة ---
   Future<bool> deleteMediaAssets(List<AssetEntity> entities) async {
     if (entities.isEmpty) return false;
     try {
       final ids = entities.map((e) => e.id).toList();
       final deletedIds = await PhotoManager.editor.deleteWithIds(ids);
 
-      // حذف احتياطي مباشر إذا بقي أي ملف
       for (final e in entities) {
         if (!deletedIds.contains(e.id)) {
           try {
@@ -364,7 +405,6 @@ class MediaProvider extends ChangeNotifier {
       }
 
       notifyListeners();
-      // تحديث العدادات بهدوء
       // ignore: unawaited_futures
       loadMedia(silent: true);
       return true;
@@ -427,7 +467,7 @@ class MediaProvider extends ChangeNotifier {
     try {
       PhotoManager.addChangeCallback((_) {
         _realtimeDebounce?.cancel();
-        _realtimeDebounce = Timer(const Duration(seconds: 2), () {
+        _realtimeDebounce = Timer(const Duration(seconds: 3), () {
           loadMedia(silent: true);
         });
       });
@@ -438,6 +478,7 @@ class MediaProvider extends ChangeNotifier {
   @override
   void dispose() {
     _realtimeDebounce?.cancel();
+    _pathPersistDebounce?.cancel();
     _bgAudioPlayer?.dispose();
     super.dispose();
   }
@@ -449,6 +490,7 @@ class MediaProvider extends ChangeNotifier {
       final file = await entity.file;
       if (file != null && file.path.isNotEmpty) {
         resolvedPathCache[entity.id] = file.path;
+        _schedulePersistPaths();
         return file.path;
       }
     } catch (_) {}
@@ -519,7 +561,7 @@ class MediaProvider extends ChangeNotifier {
     }
   }
 
-  // جلب صورة مصغرة موثوقة للفيديوهات العادية وللفيديوهات الأخيرة حتى لو لم تكن في الدفعة الأولى
+  // قراءة الصورة المصغرة من القرص أولاً بسرعة البرق، ثم توليدها وحفظها في مجلد التطبيق
   Future<Uint8List?> getThumbnailByIdOrEntity({
     required String videoId,
     AssetEntity? entity,
@@ -527,6 +569,23 @@ class MediaProvider extends ChangeNotifier {
     final cached = thumbnailCache[videoId];
     if (cached != null) return cached;
     if (videoId.isEmpty || _loadingThumbnails.contains(videoId)) return null;
+
+    // 1. فحص الكاش المحفوظ على القرص في مجلد التطبيق
+    if (_diskThumbDir != null) {
+      try {
+        final safeName = videoId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+        final diskFile = File('${_diskThumbDir!.path}/$safeName.jpg');
+        if (await diskFile.exists()) {
+          final diskBytes = await diskFile.readAsBytes();
+          if (diskBytes.isNotEmpty) {
+            thumbnailCache[videoId] = diskBytes;
+            notifyListeners();
+            return diskBytes;
+          }
+        }
+      } catch (_) {}
+    }
+
     if (_activeThumbJobs >= _maxConcurrentThumbJobs) return null;
 
     _loadingThumbnails.add(videoId);
@@ -541,11 +600,22 @@ class MediaProvider extends ChangeNotifier {
         quality: 75,
       );
       if (bytes != null && bytes.isNotEmpty) {
-        if (thumbnailCache.length > 300) {
+        if (thumbnailCache.length > 350) {
           thumbnailCache.remove(thumbnailCache.keys.first);
         }
         thumbnailCache[videoId] = bytes;
         notifyListeners();
+
+        // حفظ الصورة المصغرة على القرص للمرات القادمة
+        if (_diskThumbDir != null) {
+          try {
+            final safeName =
+                videoId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+            final diskFile = File('${_diskThumbDir!.path}/$safeName.jpg');
+            // ignore: unawaited_futures
+            diskFile.writeAsBytes(bytes, flush: false);
+          } catch (_) {}
+        }
         return bytes;
       }
       return null;
@@ -624,7 +694,7 @@ class MediaProvider extends ChangeNotifier {
     if (!silent) {
       isLoading = true;
       errorDetails = null;
-      diagnosticLog = 'جاري التحقق من أذونات التخزين...';
+      diagnosticLog = 'جاري التحقق السريع من المجلدات...';
       notifyListeners();
     }
 
@@ -653,11 +723,6 @@ class MediaProvider extends ChangeNotifier {
       }
 
       permissionDenied = false;
-      if (!silent) {
-        diagnosticLog = 'جاري تحميل المجلدات...';
-        notifyListeners();
-      }
-
       final filterOption = _buildFilterOption();
 
       final paths = await PhotoManager.getAssetPathList(
@@ -692,7 +757,7 @@ class MediaProvider extends ChangeNotifier {
               counts[path.id] = count;
 
               final sampleAssets =
-                  await path.getAssetListPaged(page: 0, size: 6);
+                  await path.getAssetListPaged(page: 0, size: 3);
               final relPath = sampleAssets.isNotEmpty
                   ? sampleAssets.first.relativePath
                   : null;
@@ -730,11 +795,27 @@ class MediaProvider extends ChangeNotifier {
       folderSubtitles = subtitles;
       folderCategories = categories;
 
-      // تحميل صور الفيديوهات الأخيرة مسبقاً لضمان ظهورها دائماً
+      // عرض الواجهة فوراً للمستخدم دون انتظار تحميل الموسيقى أو الصور في الخلفية
+      isLoading = false;
+      notifyListeners();
+
+      // تحميل كسول في الخلفية لبقية العناصر بعد فتح الواجهة
+      // ignore: unawaited_futures
+      _lazyLoadSecondaryAssets(filterOption);
+    } catch (e, stack) {
+      if (!silent) {
+        errorDetails = 'MEDIA SCAN EXCEPTION:\n$e\n\nSTACK TRACE:\n$stack';
+      }
+      isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _lazyLoadSecondaryAssets(FilterOptionGroup filterOption) async {
+    try {
       for (final recent in recentlyWatched.take(8)) {
         if (recent.id.isNotEmpty && !thumbnailCache.containsKey(recent.id)) {
-          // ignore: unawaited_futures
-          getThumbnailByIdOrEntity(videoId: recent.id);
+          await getThumbnailByIdOrEntity(videoId: recent.id);
         }
       }
 
@@ -750,19 +831,10 @@ class MediaProvider extends ChangeNotifier {
             page: 0,
             size: audioCount < 150 ? audioCount : 150,
           );
+          notifyListeners();
         }
       }
-
-      diagnosticLog =
-          'جاهز • ${videoFolders.length} مجلد و $_totalVideoCount فيديو';
-    } catch (e, stack) {
-      if (!silent) {
-        errorDetails = 'MEDIA SCAN EXCEPTION:\n$e\n\nSTACK TRACE:\n$stack';
-      }
-    } finally {
-      isLoading = false;
-      notifyListeners();
-    }
+    } catch (_) {}
   }
 
   List<AssetPathEntity> get filteredFolders {
@@ -836,7 +908,6 @@ class MediaProvider extends ChangeNotifier {
 
   void setSearchQuery(String query) {
     searchQuery = query;
-    // إذا كان هناك بحث ولم نحمّل بقية الفيديوهات بعد، حمّل دفعة إضافية للبحث
     if (query.trim().isNotEmpty && hasMoreVideos && allVideos.length < 300) {
       // ignore: unawaited_futures
       loadMoreVideos();

@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:local_auth/local_auth.dart';
+import '../core/services/app_lock_service.dart';
 import '../widgets/pattern_lock_pad.dart';
 import 'home_screen.dart';
 import 'settings_screen.dart';
@@ -14,19 +13,14 @@ class LockScreen extends StatefulWidget {
 }
 
 class _LockScreenState extends State<LockScreen> {
-  static const _storage = FlutterSecureStorage();
-  static const _lockTypeKey = 'kawlani_lock_type';
-  static const _pinValueKey = 'kawlani_pin_value';
-  static const _patternValueKey = 'kawlani_pattern_value';
-
-  final LocalAuthentication _localAuth = LocalAuthentication();
   final TextEditingController _pinController = TextEditingController();
   final GlobalKey<PatternLockPadState> _padKey =
       GlobalKey<PatternLockPadState>();
 
   bool _isChecking = true;
-  String _lockType = 'none';
-  String _savedSecret = '';
+  bool _pinEnabled = false;
+  bool _patternEnabled = false;
+  String _savedPattern = '';
   List<int> _latestDrawnPattern = [];
   String? _errorMessage;
 
@@ -56,55 +50,40 @@ class _LockScreenState extends State<LockScreen> {
   }
 
   Future<void> _loadLockState() async {
-    final type = await _storage.read(key: _lockTypeKey) ?? 'none';
-    if (type == 'none') {
+    final pinOn = await AppLockService.isLockEnabled();
+    final patternOn = await AppThemeController.isPatternEnabled();
+    final patternSeq = await AppThemeController.getSavedPattern() ?? '';
+
+    if (!pinOn && (!patternOn || patternSeq.isEmpty)) {
       _unlockAndEnterApp();
       return;
     }
 
-    String secret = '';
-    if (type == 'pin') {
-      secret = await _storage.read(key: _pinValueKey) ?? '';
-    } else if (type == 'pattern') {
-      secret = await _storage.read(key: _patternValueKey) ?? '';
-    }
-
     if (mounted) {
       setState(() {
-        _lockType = type;
-        _savedSecret = secret;
+        _pinEnabled = pinOn;
+        _patternEnabled = patternOn && patternSeq.isNotEmpty;
+        _savedPattern = patternSeq;
         _isChecking = false;
       });
-    }
-
-    if (type == 'biometric') {
-      _authenticateBiometric();
     }
   }
 
   Future<void> _authenticateBiometric() async {
-    try {
-      final didAuth = await _localAuth.authenticate(
-        localizedReason: 'افتح قفل KAWLANI Player',
-        options: const AuthenticationOptions(
-          biometricOnly: true,
-          stickyAuth: true,
-        ),
-      );
-      if (didAuth) {
-        _unlockAndEnterApp();
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _errorMessage = 'تعذر التحقق بالبصمة: $e');
-      }
+    final ok = await AppLockService.authenticateBiometric();
+    if (ok) {
+      _unlockAndEnterApp();
+    } else if (mounted) {
+      setState(() => _errorMessage = 'تعذر التحقق بالبصمة');
     }
   }
 
-  void _verifyPin(String entered) {
-    if (entered == _savedSecret) {
+  Future<void> _verifyPin(String entered) async {
+    if (entered.length < 4) return;
+    final ok = await AppLockService.verifyPin(entered);
+    if (ok) {
       _unlockAndEnterApp();
-    } else {
+    } else if (mounted) {
       setState(() {
         _errorMessage = 'رمز PIN غير صحيح، حاول مرة أخرى';
         _pinController.clear();
@@ -118,7 +97,7 @@ class _LockScreenState extends State<LockScreen> {
       return;
     }
     final encoded = points.join('-');
-    if (encoded == _savedSecret) {
+    if (encoded == _savedPattern) {
       _unlockAndEnterApp();
     } else {
       setState(() {
@@ -179,86 +158,13 @@ class _LockScreenState extends State<LockScreen> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  _lockType == 'pattern'
+                  _patternEnabled
                       ? 'ارسم النقش لفك القفل'
-                      : _lockType == 'pin'
-                          ? 'أدخل رمز PIN للمتابعة'
-                          : 'تحقق بالبصمة لفتح المشغل',
+                      : 'أدخل رمز PIN للمتابعة',
                   style: TextStyle(color: subTextColor, fontSize: 13),
                 ),
                 const SizedBox(height: 24),
-                if (_lockType == 'biometric')
-                  ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: accent,
-                      foregroundColor: Colors.black,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 28, vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                    ),
-                    onPressed: _authenticateBiometric,
-                    icon: const Icon(Icons.fingerprint_rounded, size: 26),
-                    label: const Text(
-                      'فتح بالبصمة',
-                      style:
-                          TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                    ),
-                  ),
-                if (_lockType == 'pin') ...[
-                  SizedBox(
-                    width: 220,
-                    child: TextField(
-                      controller: _pinController,
-                      keyboardType: TextInputType.number,
-                      obscureText: true,
-                      maxLength: 8,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: textColor,
-                        fontSize: 24,
-                        letterSpacing: 8,
-                      ),
-                      decoration: InputDecoration(
-                        counterText: '',
-                        hintText: '••••',
-                        hintStyle: TextStyle(color: subTextColor),
-                        filled: true,
-                        fillColor: surfaceColor,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(16),
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
-                      onChanged: (val) {
-                        if (val.length == _savedSecret.length) {
-                          _verifyPin(val);
-                        }
-                      },
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: accent,
-                      foregroundColor: Colors.black,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 30, vertical: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                    ),
-                    onPressed: () => _verifyPin(_pinController.text),
-                    icon: const Icon(Icons.lock_open_rounded, size: 20),
-                    label: const Text(
-                      'فتح القفل',
-                      style:
-                          TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                    ),
-                  ),
-                ],
-                if (_lockType == 'pattern') ...[
+                if (_patternEnabled) ...[
                   PatternLockPad(
                     key: _padKey,
                     size: 270,
@@ -314,6 +220,71 @@ class _LockScreenState extends State<LockScreen> {
                           style: TextStyle(
                               fontWeight: FontWeight.bold, fontSize: 15),
                         ),
+                      ),
+                    ],
+                  ),
+                ],
+                if (_pinEnabled) ...[
+                  if (_patternEnabled) const SizedBox(height: 24),
+                  SizedBox(
+                    width: 220,
+                    child: TextField(
+                      controller: _pinController,
+                      keyboardType: TextInputType.number,
+                      obscureText: true,
+                      maxLength: 4,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: textColor,
+                        fontSize: 24,
+                        letterSpacing: 8,
+                      ),
+                      decoration: InputDecoration(
+                        counterText: '',
+                        hintText: '••••',
+                        hintStyle: TextStyle(color: subTextColor),
+                        filled: true,
+                        fillColor: surfaceColor,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                      onChanged: (val) {
+                        if (val.length == 4) {
+                          _verifyPin(val);
+                        }
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: accent,
+                          foregroundColor: Colors.black,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 24, vertical: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        onPressed: () => _verifyPin(_pinController.text),
+                        icon: const Icon(Icons.lock_open_rounded, size: 20),
+                        label: const Text(
+                          'فتح بـ PIN',
+                          style: TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 14),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      IconButton.filledTonal(
+                        tooltip: 'فتح بالبصمة',
+                        onPressed: _authenticateBiometric,
+                        icon: Icon(Icons.fingerprint_rounded,
+                            color: accent, size: 26),
                       ),
                     ],
                   ),

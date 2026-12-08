@@ -1772,7 +1772,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildVideosTab(
+ Widget _buildVideosTab(
       MediaProvider provider, Color accent, Color cardColor) {
     final videos = provider.filteredVideos;
     final textColor = AppThemeController.effectiveText;
@@ -1789,11 +1789,10 @@ class _HomeScreenState extends State<HomeScreen> {
           }
           return false;
         },
-        child: ListView.separated(
+        child: ListView.builder(
           controller: _videosScrollController,
-          padding: const EdgeInsets.fromLTRB(16, 16, 28, 16),
+          padding: const EdgeInsets.fromLTRB(12, 14, 28, 20),
           itemCount: videos.length + (provider.hasMoreVideos ? 1 : 0),
-          separatorBuilder: (_, __) => const SizedBox(height: 12),
           itemBuilder: (context, index) {
             if (index >= videos.length) {
               return const Padding(
@@ -1807,96 +1806,172 @@ class _HomeScreenState extends State<HomeScreen> {
             final video = videos[index];
             final isNew = !provider.seenVideoIds.contains(video.id);
             final isSelected = _selectedVideoIds.contains(video.id);
+            final isFirst = index == 0;
+            final isLast = index == videos.length - 1;
             final savedMatch =
                 provider.recentlyWatched.where((r) => r.id == video.id);
             final progress =
                 savedMatch.isNotEmpty ? savedMatch.first.progress : 0.0;
 
-            return InkWell(
-              onTap: () {
-                if (_isSelectionMode) {
-                  _toggleVideoSelection(video.id);
-                } else {
-                  _openVideosList(context, provider, videos, index);
-                }
-              },
-              onLongPress: () {
-                if (!_isSelectionMode) {
-                  _showVideoActionsSheet(context, provider, videos, index);
-                } else {
-                  _toggleVideoSelection(video.id);
-                }
-              },
-              borderRadius: BorderRadius.circular(12),
-              child: Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: isSelected
-                      ? accent.withValues(alpha: 0.16)
-                      : cardColor,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: isSelected
-                        ? accent
-                        : isNew
-                            ? Colors.redAccent.withValues(alpha: 0.5)
-                            : accent.withValues(alpha: 0.12),
-                    width: isSelected ? 1.6 : 1.0,
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    if (_isSelectionMode)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: Icon(
-                          isSelected
-                              ? Icons.check_circle_rounded
-                              : Icons.radio_button_unchecked_rounded,
-                          color: isSelected ? accent : subTextColor,
+            return IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // عمود الخط الزمني المترابط والعقدة المتوهجة
+                  SizedBox(
+                    width: 24,
+                    child: Column(
+                      children: [
+                        Expanded(
+                          child: Container(
+                            width: 2,
+                            color: isFirst
+                                ? Colors.transparent
+                                : accent.withValues(alpha: 0.32),
+                          ),
                         ),
-                      ),
-                    _buildVideoThumbnailBox(
-                      provider: provider,
-                      videoId: video.id,
-                      durationText: _formatDuration(video.duration),
-                      progress: progress,
-                      accent: accent,
-                      isNew: isNew,
-                      entity: video,
+                        Container(
+                          width: isSelected || progress > 0 ? 11 : 8,
+                          height: isSelected || progress > 0 ? 11 : 8,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: isSelected || progress > 0
+                                ? accent
+                                : isNew
+                                    ? Colors.redAccent
+                                    : accent.withValues(alpha: 0.55),
+                            boxShadow: (isSelected || progress > 0)
+                                ? [
+                                    BoxShadow(
+                                      color: accent.withValues(alpha: 0.5),
+                                      blurRadius: 6,
+                                    ),
+                                  ]
+                                : null,
+                          ),
+                        ),
+                        Expanded(
+                          child: Container(
+                            width: 2,
+                            color: isLast
+                                ? Colors.transparent
+                                : accent.withValues(alpha: 0.32),
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            video.title ?? 'Untitled Video',
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: textColor,
-                              fontWeight: FontWeight.w600,
-                              fontSize: 14,
+                  ),
+                  const SizedBox(width: 6),
+                  // محتوى عنصر الفيديو بانسيابية متصلة بدون صناديق منفصلة ثقيلة
+                  Expanded(
+                    child: InkWell(
+                      onTap: () {
+                        if (_isSelectionMode) {
+                          _toggleVideoSelection(video.id);
+                        } else {
+                          _openVideosList(context, provider, videos, index);
+                        }
+                      },
+                      onLongPress: () {
+                        if (!_isSelectionMode) {
+                          _showVideoActionsSheet(
+                              context, provider, videos, index);
+                        } else {
+                          _toggleVideoSelection(video.id);
+                        }
+                      },
+                      borderRadius: BorderRadius.circular(12),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            vertical: 8, horizontal: 6),
+                        decoration: BoxDecoration(
+                          color: isSelected
+                              ? accent.withValues(alpha: 0.14)
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border(
+                            bottom: BorderSide(
+                              color: textColor.withValues(alpha: 0.07),
+                              width: 0.8,
                             ),
                           ),
-                          const SizedBox(height: 6),
-                          Text(
-                            '${video.width}x${video.height}',
-                            style: TextStyle(color: subTextColor, fontSize: 12),
-                          ),
-                        ],
+                        ),
+                        child: Row(
+                          children: [
+                            if (_isSelectionMode)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: Icon(
+                                  isSelected
+                                      ? Icons.check_circle_rounded
+                                      : Icons.radio_button_unchecked_rounded,
+                                  color: isSelected ? accent : subTextColor,
+                                ),
+                              ),
+                            _buildVideoThumbnailBox(
+                              provider: provider,
+                              videoId: video.id,
+                              durationText: _formatDuration(video.duration),
+                              progress: progress,
+                              accent: accent,
+                              isNew: isNew,
+                              entity: video,
+                              width: 118,
+                              height: 68,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    video.title ?? 'Untitled Video',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: textColor,
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 13.5,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 5),
+                                  Row(
+                                    children: [
+                                      Text(
+                                        '${video.width}x${video.height}',
+                                        style: TextStyle(
+                                            color: subTextColor, fontSize: 11),
+                                      ),
+                                      if (progress > 0) ...[
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          '• ${(progress * 100).round()}%',
+                                          style: TextStyle(
+                                            color: accent,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (!_isSelectionMode)
+                              IconButton(
+                                icon: Icon(Icons.more_vert_rounded,
+                                    color: subTextColor, size: 20),
+                                onPressed: () => _showVideoActionsSheet(
+                                    context, provider, videos, index),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
-                    if (!_isSelectionMode)
-                      IconButton(
-                        icon:
-                            Icon(Icons.more_vert_rounded, color: subTextColor),
-                        onPressed: () => _showVideoActionsSheet(
-                            context, provider, videos, index),
-                      ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             );
           },
