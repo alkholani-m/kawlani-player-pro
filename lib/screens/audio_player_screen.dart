@@ -44,6 +44,8 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
   double _playbackSpeed = 1.0;
   bool _isDisposed = false;
   bool _isExiting = false;
+  int _pendingResumeMs = 0;
+  Timer? _saveTimer;
 
   String get _currentTitle =>
       _queue.isNotEmpty ? _queue[_currentIndex].title : widget.title;
@@ -84,8 +86,16 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
     _player = Player();
     _bgAudioChannel.setMethodCallHandler(_handleNotificationCommand);
 
-    _player.stream.playing.listen((playing) {
+    _player.stream.playing.listen((playing) async {
       if (_isDisposed) return;
+      if (playing && _pendingResumeMs > 1500) {
+        final target = _pendingResumeMs;
+        _pendingResumeMs = 0;
+        final dur = _player.state.duration;
+        if (dur > Duration.zero && target < dur.inMilliseconds - 2000) {
+          await _player.seek(Duration(milliseconds: target));
+        }
+      }
       _syncNotification(isPlaying: playing);
       if (mounted) setState(() {});
     });
@@ -100,7 +110,30 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
       }
     });
 
+    _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (!_isDisposed && !_isExiting && _player.state.playing) {
+        _saveAudioProgress();
+      }
+    });
+
     _openCurrentAudio();
+  }
+
+  void _saveAudioProgress() {
+    if (_isDisposed || _mediaProvider == null || _activePath.isEmpty) return;
+    final pos = _player.state.position.inMilliseconds;
+    final dur = _player.state.duration.inMilliseconds;
+    if (dur > 0 && pos > 0) {
+      _mediaProvider!.saveWatchProgress(
+        RecentVideoItem(
+          id: _currentId,
+          title: _currentTitle,
+          path: _activePath,
+          positionMs: pos,
+          durationMs: dur,
+        ),
+      );
+    }
   }
 
   Future<dynamic> _handleNotificationCommand(MethodCall call) async {
@@ -148,6 +181,12 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
       await _mediaProvider!.stopIndependentBackgroundAudio();
     }
 
+    _pendingResumeMs = _mediaProvider?.getSavedPositionMs(
+          _activePath,
+          mediaId: _currentId,
+        ) ??
+        0;
+
     await MediaProvider.registerAndStopPreviousPlayer(_player);
     await _player.open(Media(_activePath));
     await _player.setRate(_playbackSpeed);
@@ -159,6 +198,7 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
 
   Future<void> _playIndex(int idx) async {
     if (_isDisposed || idx < 0 || idx >= _queue.length) return;
+    _saveAudioProgress();
     setState(() => _currentIndex = idx);
     await _openCurrentAudio();
   }
@@ -183,6 +223,7 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
   Future<void> _exitAudioScreen() async {
     if (_isExiting) return;
     _isExiting = true;
+    _saveAudioProgress();
 
     final posMs = _player.state.position.inMilliseconds;
     final wasPlaying = _player.state.playing;
@@ -222,6 +263,7 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
   @override
   void dispose() {
     _isDisposed = true;
+    _saveTimer?.cancel();
     if (_mediaProvider?.bgAudioActive == true) {
       _mediaProvider!.attachBgNotificationHandler();
     } else {
@@ -282,7 +324,6 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
-                // حلقة الأنبوب الزجاجي الدائري: الأفعى تطارد الفأر
                 Container(
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
@@ -310,8 +351,6 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
                     },
                   ),
                 ),
-
-                // عنوان المقطع الصوتي
                 Column(
                   children: [
                     Text(
@@ -332,8 +371,6 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
                     ),
                   ],
                 ),
-
-                // شريط التقدم بالأنبوب الزجاجي والأفعى
                 StreamBuilder<Duration>(
                   stream: _player.stream.position,
                   builder: (context, snapshot) {
@@ -346,15 +383,22 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
 
                     return Column(
                       children: [
-                        KawlaniSnakeSeekBar(
-                          progress: ratio,
-                          isPlaying: _player.state.playing,
-                          onSeekRatio: (r) {
-                            if (!_isDisposed && dur.inMilliseconds > 0) {
-                              _player.seek(Duration(
-                                  milliseconds:
-                                      (r * dur.inMilliseconds).round()));
-                            }
+                        StreamBuilder<bool>(
+                          stream: _player.stream.playing,
+                          initialData: _player.state.playing,
+                          builder: (_, playSnap) {
+                            return KawlaniSnakeSeekBar(
+                              progress: ratio,
+                              isPlaying:
+                                  playSnap.data ?? _player.state.playing,
+                              onSeekRatio: (r) {
+                                if (!_isDisposed && dur.inMilliseconds > 0) {
+                                  _player.seek(Duration(
+                                      milliseconds:
+                                          (r * dur.inMilliseconds).round()));
+                                }
+                              },
+                            );
                           },
                         ),
                         const SizedBox(height: 6),
@@ -373,8 +417,6 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
                     );
                   },
                 ),
-
-                // أزرار التحكم في المنتصف بأيقونات فيكتور حقيقية
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [

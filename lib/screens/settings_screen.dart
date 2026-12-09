@@ -322,7 +322,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         });
                         return;
                       }
-                      final seq = dots.join('-');
+                      final seq = pointsToSeq(dots);
                       if (firstPattern == null) {
                         setDialogState(() {
                           firstPattern = seq;
@@ -359,6 +359,265 @@ class _SettingsScreenState extends State<SettingsScreen> {
           },
         );
       },
+    );
+  }
+
+  String pointsToSeq(List<int> dots) => dots.join('-');
+
+  /// بطاقة معاينة حية تحاكي واجهة التطبيق الرئيسية لكل ثيم
+  Widget _buildThemeHomeSimulatorCard({
+    required AppThemePreset preset,
+    required bool isSelected,
+    required bool isDark,
+    required VoidCallback onTap,
+  }) {
+    final simBg = isDark ? preset.backgroundColor : const Color(0xFFF3F5F7);
+    final simSurface = isDark ? preset.surfaceColor : Colors.white;
+    final simText = isDark ? Colors.white : const Color(0xFF111827);
+    final simSubText = isDark ? Colors.white60 : const Color(0xFF6B7280);
+    final accent = preset.primaryColor;
+
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+        decoration: BoxDecoration(
+          color: simBg,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: isSelected
+                ? accent
+                : (isDark
+                    ? Colors.white.withValues(alpha: 0.14)
+                    : Colors.black.withValues(alpha: 0.12)),
+            width: isSelected ? 2.2 : 1.0,
+          ),
+          boxShadow: isSelected
+              ? [
+                  BoxShadow(
+                    color: accent.withValues(alpha: 0.28),
+                    blurRadius: 12,
+                    offset: const Offset(0, 4),
+                  ),
+                ]
+              : null,
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // 1. محاكاة شريط التطبيق العلوي (AppBar)
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                color: simBg,
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        color: accent,
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: const Icon(
+                        Icons.play_arrow_rounded,
+                        color: Colors.black,
+                        size: 11,
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      'KAWLANI',
+                      style: TextStyle(
+                        color: simText,
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.6,
+                      ),
+                    ),
+                    const Spacer(),
+                    if (isSelected)
+                      Icon(Icons.check_circle_rounded, color: accent, size: 16)
+                    else
+                      Icon(Icons.radio_button_unchecked_rounded,
+                          color: simSubText, size: 15),
+                  ],
+                ),
+              ),
+
+              // 2. محاكاة شريط الترحيب الذكي وبطاقة الفيديو في الرئيسية
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      // محاكاة بانر الترحيب المتدرج
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 6),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                              color: accent.withValues(alpha: 0.45), width: 0.8),
+                          gradient: LinearGradient(
+                            begin: Alignment.centerRight,
+                            end: Alignment.centerLeft,
+                            colors: [
+                              accent.withValues(alpha: 0.22),
+                              simSurface,
+                            ],
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 18,
+                              height: 18,
+                              decoration: BoxDecoration(
+                                color: accent.withValues(alpha: 0.2),
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              child: Icon(Icons.auto_awesome_rounded,
+                                  color: accent, size: 11),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Container(
+                                    height: 5,
+                                    width: 58,
+                                    decoration: BoxDecoration(
+                                      color: simText.withValues(alpha: 0.85),
+                                      borderRadius: BorderRadius.circular(3),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Container(
+                                    height: 4,
+                                    width: 40,
+                                    decoration: BoxDecoration(
+                                      color: simSubText.withValues(alpha: 0.5),
+                                      borderRadius: BorderRadius.circular(3),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 7),
+                      // محاكاة بطاقة مجلد / فيديو مع شريط التقدم
+                      Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: simSurface,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: accent.withValues(alpha: 0.18),
+                            width: 0.8,
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 24,
+                              height: 20,
+                              decoration: BoxDecoration(
+                                color: accent.withValues(alpha: 0.18),
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              child: Icon(Icons.folder_rounded,
+                                  color: accent, size: 13),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Container(
+                                    height: 5,
+                                    width: 50,
+                                    decoration: BoxDecoration(
+                                      color: simText.withValues(alpha: 0.8),
+                                      borderRadius: BorderRadius.circular(3),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(3),
+                                    child: LinearProgressIndicator(
+                                      value: 0.65,
+                                      minHeight: 3,
+                                      backgroundColor:
+                                          simSubText.withValues(alpha: 0.2),
+                                      valueColor:
+                                          AlwaysStoppedAnimation<Color>(accent),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+              // 3. شريط اسم الثيم السفلي (يحاكي شريط التنقل السفلي)
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: simSurface,
+                  border: Border(
+                    top: BorderSide(
+                      color: accent.withValues(alpha: 0.22),
+                      width: 0.8,
+                    ),
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        preset.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: isSelected ? accent : simText,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ),
+                    Container(
+                      width: 12,
+                      height: 12,
+                      decoration: BoxDecoration(
+                        color: accent,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: simText.withValues(alpha: 0.3),
+                          width: 1,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -452,57 +711,81 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
         const SizedBox(height: 24),
-        Text(
-          'THEME & COLORS',
-          style: TextStyle(
-            color: accent,
-            fontWeight: FontWeight.bold,
-            fontSize: 12,
-            letterSpacing: 1.1,
-          ),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              'APPEARANCE & LIVE THEME PREVIEW',
+              style: TextStyle(
+                color: accent,
+                fontWeight: FontWeight.bold,
+                fontSize: 12,
+                letterSpacing: 1.1,
+              ),
+            ),
+            InkWell(
+              borderRadius: BorderRadius.circular(20),
+              onTap: () async {
+                await AppThemeController.toggleDarkMode();
+                if (mounted) setState(() {});
+              },
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: accent.withValues(alpha: 0.4)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      isDark
+                          ? Icons.dark_mode_rounded
+                          : Icons.light_mode_rounded,
+                      size: 14,
+                      color: accent,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      isDark ? 'Dark Mode' : 'Light Mode',
+                      style: TextStyle(
+                        color: textColor,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ),
         const SizedBox(height: 10),
-        Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: cardColor,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: accent.withValues(alpha: 0.15)),
+        GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          itemCount: AppThemeController.presets.length,
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 2,
+            crossAxisSpacing: 12,
+            mainAxisSpacing: 12,
+            childAspectRatio: 0.96,
           ),
-          child: Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: AppThemeController.presets.map((preset) {
-              final selected = preset.id == theme.id;
-              return ChoiceChip(
-                selected: selected,
-                selectedColor: preset.primaryColor.withValues(alpha: 0.25),
-                backgroundColor: isDark
-                    ? Colors.black26
-                    : Colors.grey.withValues(alpha: 0.12),
-                side: BorderSide(
-                  color: selected
-                      ? preset.primaryColor
-                      : Colors.grey.withValues(alpha: 0.3),
-                ),
-                avatar: CircleAvatar(
-                  backgroundColor: preset.primaryColor,
-                  radius: 8,
-                ),
-                label: Text(
-                  preset.name,
-                  style: TextStyle(
-                    color: selected ? textColor : subTextColor,
-                    fontWeight: selected ? FontWeight.bold : FontWeight.normal,
-                  ),
-                ),
-                onSelected: (_) async {
-                  await AppThemeController.setTheme(preset);
-                  if (mounted) setState(() {});
-                },
-              );
-            }).toList(),
-          ),
+          itemBuilder: (context, index) {
+            final preset = AppThemeController.presets[index];
+            final selected = preset.id == theme.id;
+            return _buildThemeHomeSimulatorCard(
+              preset: preset,
+              isSelected: selected,
+              isDark: isDark,
+              onTap: () async {
+                await AppThemeController.setTheme(preset);
+                if (mounted) setState(() {});
+              },
+            );
+          },
         ),
         const SizedBox(height: 24),
         Text(

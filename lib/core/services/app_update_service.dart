@@ -313,9 +313,9 @@ class AppUpdateService {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15);
     try {
-      final installPerm = await Permission.requestInstallPackages.status;
+      var installPerm = await Permission.requestInstallPackages.status;
       if (!installPerm.isGranted) {
-        await Permission.requestInstallPackages.request();
+        installPerm = await Permission.requestInstallPackages.request();
       }
 
       final request = await client.getUrl(Uri.parse(info.apkDownloadUrl));
@@ -353,6 +353,24 @@ class AppUpdateService {
 
       if (context.mounted) {
         Navigator.of(context, rootNavigator: true).pop();
+      }
+
+      final canInstall = await Permission.requestInstallPackages.isGranted;
+      if (!canInstall) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text(
+                'يرجى تفعيل إذن "تثبيت التطبيقات غير المعروفة" لإكمال التحديث',
+              ),
+              action: SnackBarAction(
+                label: 'الإعدادات',
+                onPressed: openAppSettings,
+              ),
+            ),
+          );
+        }
+        return;
       }
 
       await _updaterChannel.invokeMethod('installApk', {

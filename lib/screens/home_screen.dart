@@ -40,14 +40,14 @@ class _HomeScreenState extends State<HomeScreen> {
   final ScrollController _videosScrollController = ScrollController();
   final ScrollController _musicScrollController = ScrollController();
   Timer? _autoGreetingTimer;
-  int _motivationTick = 0;
+  final ValueNotifier<int> _motivationTick = ValueNotifier<int>(0);
 
   @override
   void initState() {
     super.initState();
     _autoGreetingTimer = Timer.periodic(const Duration(seconds: 20), (_) {
       if (mounted) {
-        setState(() => _motivationTick++);
+        _motivationTick.value++;
       }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -67,46 +67,61 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final initial = await _externalMediaChannel
           .invokeMethod('getInitialExternalMedia');
-      if (initial != null && mounted) {
+      if (initial != null && initial is Map && mounted) {
         await _launchExternalPayload(initial);
       }
     } catch (_) {}
   }
 
-  Future<void> _launchExternalPayload(Map data) async {
-    final path = (data['path'] as String?) ?? '';
-    final title = (data['title'] as String?) ?? 'External Media';
-    final isAudio = (data['isAudio'] as bool?) ?? false;
-    if (path.isEmpty || !mounted) return;
+  Future<void> _dismissKeyboardIfOpen() async {
+    if (FocusManager.instance.primaryFocus != null) {
+      FocusManager.instance.primaryFocus!.unfocus();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
 
-    if (isAudio) {
-      await Navigator.push(
-        context,
-        _smoothFadeRoute(
-          AudioPlayerScreen(
-            filePath: path,
-            title: title,
-            mediaId: path,
+  Future<void> _launchExternalPayload(Map data) async {
+    try {
+      final path = (data['path'] as String?) ?? '';
+      final title = (data['title'] as String?) ?? 'External Media';
+      final isAudio = (data['isAudio'] as bool?) ?? false;
+      if (path.isEmpty || !mounted) return;
+
+      await _dismissKeyboardIfOpen();
+      if (!mounted) return;
+
+      if (isAudio) {
+        await Navigator.push(
+          context,
+          _smoothFadeRoute(
+            AudioPlayerScreen(
+              filePath: path,
+              title: title,
+              mediaId: path,
+            ),
           ),
-        ),
-      );
-    } else {
-      await Navigator.push(
-        context,
-        _smoothFadeRoute(
-          PlayerScreen(
-            filePath: path,
-            title: title,
-            mediaId: path,
+        );
+      } else {
+        await Navigator.push(
+          context,
+          _smoothFadeRoute(
+            PlayerScreen(
+              filePath: path,
+              title: title,
+              mediaId: path,
+            ),
           ),
-        ),
-      );
+        );
+      }
+    } catch (e, st) {
+      globalCrashNotifier.value = 'EXTERNAL MEDIA OPEN ERROR:\n$e\n\n$st';
     }
   }
 
   @override
   void dispose() {
     _autoGreetingTimer?.cancel();
+    _motivationTick.dispose();
     _searchController.dispose();
     _foldersScrollController.dispose();
     _videosScrollController.dispose();
@@ -182,111 +197,117 @@ class _HomeScreenState extends State<HomeScreen> {
     return ValueListenableBuilder<String>(
       valueListenable: AppThemeController.userName,
       builder: (context, savedName, _) {
-        final now = DateTime.now();
-        final hasName = savedName.isNotEmpty;
-        final callName = hasName ? ' يا $savedName' : '';
-        final directName = hasName ? ' $savedName' : '';
+        return ValueListenableBuilder<int>(
+          valueListenable: _motivationTick,
+          builder: (context, tick, _) {
+            final now = DateTime.now();
+            final hasName = savedName.isNotEmpty;
+            final callName = hasName ? ' يا $savedName' : '';
+            final directName = hasName ? ' $savedName' : '';
 
-        final quotes = <String>[
-          'الإتقان في العمل هو البصمة التي تبقى بعدك',
-          'الخطوة التي تبدأها اليوم تصنع الفارق غداً',
-          'استثمر وقتك بذكاء، فالنجاح يصنعه الاستمرار',
-          'اجعل كل يوم خطوة أقرب نحو طموحك الكبير',
-        ];
-        final activeQuote = quotes[_motivationTick % quotes.length];
+            final quotes = <String>[
+              'الإتقان في العمل هو البصمة التي تبقى بعدك',
+              'الخطوة التي تبدأها اليوم تصنع الفارق غداً',
+              'استثمر وقتك بذكاء، فالنجاح يصنعه الاستمرار',
+              'اجعل كل يوم خطوة أقرب نحو طموحك الكبير',
+            ];
+            final activeQuote = quotes[tick % quotes.length];
 
-        late final String headline;
-        late final String subline;
-        late final IconData icon;
+            late final String headline;
+            late final String subline;
+            late final IconData icon;
 
-        final totalMinutes = now.hour * 60 + now.minute;
-        final isAfterMidnight = totalMinutes >= 0 && totalMinutes < (4 * 60 + 40);
-        final isMorning = now.hour >= 5 && now.hour < 12;
-        final isFridayDaytime =
-            now.weekday == DateTime.friday && now.hour >= 6 && now.hour < 18;
+            final totalMinutes = now.hour * 60 + now.minute;
+            final isAfterMidnight =
+                totalMinutes >= 0 && totalMinutes < (4 * 60 + 40);
+            final isMorning = now.hour >= 5 && now.hour < 12;
+            final isFridayDaytime =
+                now.weekday == DateTime.friday && now.hour >= 6 && now.hour < 18;
 
-        if (_isNearPrayerTime(now)) {
-          headline = 'لا يلهيك المشغل عن الصلاة$callName';
-          subline = 'حان الآن موعد الصلاة، بادر إليها في وقتها';
-          icon = Icons.mosque_rounded;
-        } else if (isAfterMidnight) {
-          headline = 'قم نم لتصبح ناجحاً$callName';
-          subline = 'الراحة المبكرة سر النشاط والإنجاز غداً';
-          icon = Icons.bedtime_rounded;
-        } else if (isFridayDaytime) {
-          headline = 'جمعة مباركة$callName';
-          subline = activeQuote;
-          icon = Icons.auto_awesome_rounded;
-        } else if (isMorning) {
-          headline = 'صباح الهمّة والإنجاز$directName';
-          subline = activeQuote;
-          icon = Icons.wb_sunny_rounded;
-        } else {
-          headline = 'مساء الهمّة والإنجاز$directName';
-          subline = activeQuote;
-          icon = Icons.nights_stay_rounded;
-        }
+            if (_isNearPrayerTime(now)) {
+              headline = 'لا يلهيك المشغل عن الصلاة$callName';
+              subline = 'حان الآن موعد الصلاة، بادر إليها في وقتها';
+              icon = Icons.mosque_rounded;
+            } else if (isAfterMidnight) {
+              headline = 'قم نم لتصبح ناجحاً$callName';
+              subline = 'الراحة المبكرة سر النشاط والإنجاز غداً';
+              icon = Icons.bedtime_rounded;
+            } else if (isFridayDaytime) {
+              headline = 'جمعة مباركة$callName';
+              subline = activeQuote;
+              icon = Icons.auto_awesome_rounded;
+            } else if (isMorning) {
+              headline = 'صباح الهمّة والإنجاز$directName';
+              subline = activeQuote;
+              icon = Icons.wb_sunny_rounded;
+            } else {
+              headline = 'مساء الهمّة والإنجاز$directName';
+              subline = activeQuote;
+              icon = Icons.nights_stay_rounded;
+            }
 
-        return Container(
-          margin: const EdgeInsets.only(bottom: 16),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color: cardColor,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: accent.withValues(alpha: 0.45)),
-            gradient: LinearGradient(
-              begin: Alignment.centerRight,
-              end: Alignment.centerLeft,
-              colors: [
-                accent.withValues(alpha: 0.16),
-                cardColor,
-              ],
-            ),
-          ),
-          child: Directionality(
-            textDirection: TextDirection.rtl,
-            child: Row(
-              children: [
-                Container(
-                  width: 42,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    color: accent.withValues(alpha: 0.18),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Icon(icon, color: accent, size: 22),
+            return Container(
+              margin: const EdgeInsets.only(bottom: 16),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: cardColor,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: accent.withValues(alpha: 0.45)),
+                gradient: LinearGradient(
+                  begin: Alignment.centerRight,
+                  end: Alignment.centerLeft,
+                  colors: [
+                    accent.withValues(alpha: 0.16),
+                    cardColor,
+                  ],
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        headline,
-                        style: TextStyle(
-                          color: textColor,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 14,
-                        ),
+              ),
+              child: Directionality(
+                textDirection: TextDirection.rtl,
+                child: Row(
+                  children: [
+                    Container(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: 0.18),
+                        borderRadius: BorderRadius.circular(12),
                       ),
-                      const SizedBox(height: 3),
-                      AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 350),
-                        child: Text(
-                          subline,
-                          key: ValueKey<String>(subline),
-                          style: TextStyle(
-                            color: subTextColor,
-                            fontSize: 12,
+                      child: Icon(icon, color: accent, size: 22),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            headline,
+                            style: TextStyle(
+                              color: textColor,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                            ),
                           ),
-                        ),
+                          const SizedBox(height: 3),
+                          AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 350),
+                            child: Text(
+                              subline,
+                              key: ValueKey<String>(subline),
+                              style: TextStyle(
+                                color: subTextColor,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         );
       },
     );
@@ -321,6 +342,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_isOpeningMedia) return;
     _isOpeningMedia = true;
     try {
+      await _dismissKeyboardIfOpen();
       final target = entities[startIndex];
       // ignore: unawaited_futures
       provider.markVideoAsSeen(target.id);
@@ -373,6 +395,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   ? targetPath
                   : provider.resolvedPathCache[e.id],
               asset: e,
+              initialWidth: e.width,
+              initialHeight: e.height,
             ),
           )
           .toList();
@@ -387,6 +411,8 @@ class _HomeScreenState extends State<HomeScreen> {
             mediaId: target.id,
             playlist: lazyQueue,
             initialIndex: startIndex,
+            initialWidth: target.width,
+            initialHeight: target.height,
           ),
         ),
       );
@@ -397,7 +423,6 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  // فتح الصوتيات في مشغل الصوتيات المستقل الجديد AudioPlayerScreen
   Future<void> _openAudiosList(
     BuildContext context,
     MediaProvider provider,
@@ -407,6 +432,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_isOpeningMedia) return;
     _isOpeningMedia = true;
     try {
+      await _dismissKeyboardIfOpen();
       final target = audios[startIndex];
       // ignore: unawaited_futures
       provider.markVideoAsSeen(target.id);
@@ -809,7 +835,12 @@ class _HomeScreenState extends State<HomeScreen> {
                   onTap: () {
                     Navigator.pop(ctx);
                     if (resolvedFile != null) {
-                      _showRenameDialog(context, provider, resolvedFile);
+                      _showRenameDialog(
+                        context,
+                        provider,
+                        resolvedFile,
+                        mediaId: video.id,
+                      );
                     }
                   },
                 ),
@@ -850,8 +881,9 @@ class _HomeScreenState extends State<HomeScreen> {
   void _showRenameDialog(
     BuildContext context,
     MediaProvider provider,
-    File file,
-  ) {
+    File file, {
+    String? mediaId,
+  }) {
     final oldName = file.path.split(Platform.pathSeparator).last;
     final controller = TextEditingController(text: oldName);
     final accent = AppThemeController.activeTheme.value.primaryColor;
@@ -881,8 +913,14 @@ class _HomeScreenState extends State<HomeScreen> {
                 final newPath =
                     '${file.parent.path}${Platform.pathSeparator}$newName';
                 await file.rename(newPath);
+                await provider.updateRenamedMedia(
+                  oldPath: file.path,
+                  newPath: newPath,
+                  newTitle: newName,
+                  mediaId: mediaId,
+                );
                 if (ctx.mounted) Navigator.pop(ctx);
-                await provider.loadMedia();
+                await provider.loadMedia(silent: true);
               } catch (e, st) {
                 if (ctx.mounted) Navigator.pop(ctx);
                 globalCrashNotifier.value = 'RENAME FILE ERROR:\n$e\n\n$st';
@@ -961,6 +999,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _openFileExplorerSheet(BuildContext context) async {
     try {
+      await _dismissKeyboardIfOpen();
       final roots = <Directory>[];
       final externalDir = await getExternalStorageDirectory();
       if (externalDir != null) {
@@ -1190,7 +1229,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: FloatingActionButton(
                     backgroundColor: accent,
                     foregroundColor: Colors.black,
-                    onPressed: () {
+                    onPressed: () async {
+                      await _dismissKeyboardIfOpen();
+                      if (!context.mounted) return;
                       final last = provider.recentlyWatched.first;
                       Navigator.push(
                         context,
@@ -1199,6 +1240,8 @@ class _HomeScreenState extends State<HomeScreen> {
                             filePath: last.path,
                             title: last.title,
                             mediaId: last.id,
+                            initialWidth: last.width,
+                            initialHeight: last.height,
                           ),
                         ),
                       );
@@ -1582,7 +1625,9 @@ class _HomeScreenState extends State<HomeScreen> {
                         .where((v) => v.id == item.id)
                         .firstOrNull;
                     return InkWell(
-                      onTap: () {
+                      onTap: () async {
+                        await _dismissKeyboardIfOpen();
+                        if (!context.mounted) return;
                         Navigator.push(
                           context,
                           _smoothFadeRoute(
@@ -1590,6 +1635,12 @@ class _HomeScreenState extends State<HomeScreen> {
                               filePath: item.path,
                               title: item.title,
                               mediaId: item.id,
+                              initialWidth: item.width > 0
+                                  ? item.width
+                                  : (matchingEntity?.width ?? 0),
+                              initialHeight: item.height > 0
+                                  ? item.height
+                                  : (matchingEntity?.height ?? 0),
                             ),
                           ),
                         );
@@ -1683,10 +1734,14 @@ class _HomeScreenState extends State<HomeScreen> {
                       FolderCategory.standard;
 
                   return InkWell(
-                    onTap: () => Navigator.push(
-                      context,
-                      _smoothFadeRoute(FolderVideosScreen(folder: folder)),
-                    ),
+                    onTap: () async {
+                      await _dismissKeyboardIfOpen();
+                      if (!context.mounted) return;
+                      Navigator.push(
+                        context,
+                        _smoothFadeRoute(FolderVideosScreen(folder: folder)),
+                      );
+                    },
                     borderRadius: BorderRadius.circular(14),
                     child: Container(
                       padding: const EdgeInsets.all(14),
@@ -1751,10 +1806,14 @@ class _HomeScreenState extends State<HomeScreen> {
                       FolderCategory.standard;
 
                   return InkWell(
-                    onTap: () => Navigator.push(
-                      context,
-                      _smoothFadeRoute(FolderVideosScreen(folder: folder)),
-                    ),
+                    onTap: () async {
+                      await _dismissKeyboardIfOpen();
+                      if (!context.mounted) return;
+                      Navigator.push(
+                        context,
+                        _smoothFadeRoute(FolderVideosScreen(folder: folder)),
+                      );
+                    },
                     borderRadius: BorderRadius.circular(14),
                     child: Container(
                       padding: const EdgeInsets.symmetric(
@@ -1848,15 +1907,13 @@ class _HomeScreenState extends State<HomeScreen> {
         },
         child: ListView.builder(
           controller: _videosScrollController,
+          itemExtent: 86.0,
           padding: const EdgeInsets.fromLTRB(12, 14, 28, 20),
           itemCount: videos.length + (provider.hasMoreVideos ? 1 : 0),
           itemBuilder: (context, index) {
             if (index >= videos.length) {
-              return const Padding(
-                padding: EdgeInsets.symmetric(vertical: 16),
-                child: Center(
-                  child: KawlaniSnakeLoader(size: 36),
-                ),
+              return const Center(
+                child: KawlaniSnakeLoader(size: 36),
               );
             }
 
@@ -1870,164 +1927,162 @@ class _HomeScreenState extends State<HomeScreen> {
             final progress =
                 savedMatch.isNotEmpty ? savedMatch.first.progress : 0.0;
 
-            return IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SizedBox(
-                    width: 24,
-                    child: Column(
-                      children: [
-                        Expanded(
-                          child: Container(
-                            width: 2,
-                            color: isFirst
-                                ? Colors.transparent
-                                : accent.withValues(alpha: 0.32),
-                          ),
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  width: 24,
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: Container(
+                          width: 2,
+                          color: isFirst
+                              ? Colors.transparent
+                              : accent.withValues(alpha: 0.32),
                         ),
-                        Container(
-                          width: isSelected || progress > 0 ? 11 : 8,
-                          height: isSelected || progress > 0 ? 11 : 8,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: isSelected || progress > 0
-                                ? accent
-                                : isNew
-                                    ? Colors.redAccent
-                                    : accent.withValues(alpha: 0.55),
-                            boxShadow: (isSelected || progress > 0)
-                                ? [
-                                    BoxShadow(
-                                      color: accent.withValues(alpha: 0.5),
-                                      blurRadius: 6,
-                                    ),
-                                  ]
-                                : null,
-                          ),
-                        ),
-                        Expanded(
-                          child: Container(
-                            width: 2,
-                            color: isLast
-                                ? Colors.transparent
-                                : accent.withValues(alpha: 0.32),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: InkWell(
-                      onTap: () {
-                        if (_isSelectionMode) {
-                          _toggleVideoSelection(video.id);
-                        } else {
-                          _openVideosList(context, provider, videos, index);
-                        }
-                      },
-                      onLongPress: () {
-                        if (!_isSelectionMode) {
-                          _showVideoActionsSheet(
-                              context, provider, videos, index);
-                        } else {
-                          _toggleVideoSelection(video.id);
-                        }
-                      },
-                      borderRadius: BorderRadius.circular(12),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            vertical: 8, horizontal: 6),
+                      ),
+                      Container(
+                        width: isSelected || progress > 0 ? 11 : 8,
+                        height: isSelected || progress > 0 ? 11 : 8,
                         decoration: BoxDecoration(
-                          color: isSelected
-                              ? accent.withValues(alpha: 0.14)
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border(
-                            bottom: BorderSide(
-                              color: textColor.withValues(alpha: 0.07),
-                              width: 0.8,
-                            ),
+                          shape: BoxShape.circle,
+                          color: isSelected || progress > 0
+                              ? accent
+                              : isNew
+                                  ? Colors.redAccent
+                                  : accent.withValues(alpha: 0.55),
+                          boxShadow: (isSelected || progress > 0)
+                              ? [
+                                  BoxShadow(
+                                    color: accent.withValues(alpha: 0.5),
+                                    blurRadius: 6,
+                                  ),
+                                ]
+                              : null,
+                        ),
+                      ),
+                      Expanded(
+                        child: Container(
+                          width: 2,
+                          color: isLast
+                              ? Colors.transparent
+                              : accent.withValues(alpha: 0.32),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: InkWell(
+                    onTap: () {
+                      if (_isSelectionMode) {
+                        _toggleVideoSelection(video.id);
+                      } else {
+                        _openVideosList(context, provider, videos, index);
+                      }
+                    },
+                    onLongPress: () {
+                      if (!_isSelectionMode) {
+                        _showVideoActionsSheet(
+                            context, provider, videos, index);
+                      } else {
+                        _toggleVideoSelection(video.id);
+                      }
+                    },
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          vertical: 8, horizontal: 6),
+                      decoration: BoxDecoration(
+                        color: isSelected
+                            ? accent.withValues(alpha: 0.14)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border(
+                          bottom: BorderSide(
+                            color: textColor.withValues(alpha: 0.07),
+                            width: 0.8,
                           ),
                         ),
-                        child: Row(
-                          children: [
-                            if (_isSelectionMode)
-                              Padding(
-                                padding: const EdgeInsets.only(right: 8),
-                                child: Icon(
-                                  isSelected
-                                      ? Icons.check_circle_rounded
-                                      : Icons.radio_button_unchecked_rounded,
-                                  color: isSelected ? accent : subTextColor,
+                      ),
+                      child: Row(
+                        children: [
+                          if (_isSelectionMode)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: Icon(
+                                isSelected
+                                    ? Icons.check_circle_rounded
+                                    : Icons.radio_button_unchecked_rounded,
+                                color: isSelected ? accent : subTextColor,
+                              ),
+                            ),
+                          _buildVideoThumbnailBox(
+                            provider: provider,
+                            videoId: video.id,
+                            durationText: _formatDuration(video.duration),
+                            progress: progress,
+                            accent: accent,
+                            isNew: isNew,
+                            entity: video,
+                            width: 118,
+                            height: 68,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Text(
+                                  video.title ?? 'Untitled Video',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: textColor,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13.5,
+                                  ),
                                 ),
-                              ),
-                            _buildVideoThumbnailBox(
-                              provider: provider,
-                              videoId: video.id,
-                              durationText: _formatDuration(video.duration),
-                              progress: progress,
-                              accent: accent,
-                              isNew: isNew,
-                              entity: video,
-                              width: 118,
-                              height: 68,
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Text(
-                                    video.title ?? 'Untitled Video',
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: textColor,
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: 13.5,
+                                const SizedBox(height: 5),
+                                Row(
+                                  children: [
+                                    Text(
+                                      '${video.width}x${video.height}',
+                                      style: TextStyle(
+                                          color: subTextColor, fontSize: 11),
                                     ),
-                                  ),
-                                  const SizedBox(height: 5),
-                                  Row(
-                                    children: [
+                                    if (progress > 0) ...[
+                                      const SizedBox(width: 8),
                                       Text(
-                                        '${video.width}x${video.height}',
+                                        '• ${(progress * 100).round()}%',
                                         style: TextStyle(
-                                            color: subTextColor, fontSize: 11),
-                                      ),
-                                      if (progress > 0) ...[
-                                        const SizedBox(width: 8),
-                                        Text(
-                                          '• ${(progress * 100).round()}%',
-                                          style: TextStyle(
-                                            color: accent,
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.bold,
-                                          ),
+                                          color: accent,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
                                         ),
-                                      ],
+                                      ),
                                     ],
-                                  ),
-                                ],
-                              ),
+                                  ],
+                                ),
+                              ],
                             ),
-                            if (!_isSelectionMode)
-                              IconButton(
-                                icon: Icon(Icons.more_vert_rounded,
-                                    color: subTextColor, size: 20),
-                                onPressed: () => _showVideoActionsSheet(
-                                    context, provider, videos, index),
-                              ),
-                          ],
-                        ),
+                          ),
+                          if (!_isSelectionMode)
+                            IconButton(
+                              icon: Icon(Icons.more_vert_rounded,
+                                  color: subTextColor, size: 20),
+                              onPressed: () => _showVideoActionsSheet(
+                                  context, provider, videos, index),
+                            ),
+                        ],
                       ),
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             );
           },
         ),

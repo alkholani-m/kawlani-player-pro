@@ -242,7 +242,19 @@ class _KawlaniSnakeSeekBarState extends State<KawlaniSnakeSeekBar>
     _ticker = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 6),
-    )..repeat();
+    );
+    if (widget.isPlaying) _ticker.repeat();
+  }
+
+  @override
+  void didUpdateWidget(covariant KawlaniSnakeSeekBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final shouldAnimate = widget.isPlaying || _dragRatio != null;
+    if (shouldAnimate && !_ticker.isAnimating) {
+      _ticker.repeat();
+    } else if (!shouldAnimate && _ticker.isAnimating) {
+      _ticker.stop();
+    }
   }
 
   @override
@@ -259,6 +271,7 @@ class _KawlaniSnakeSeekBarState extends State<KawlaniSnakeSeekBar>
 
   void _onDragUpdate(Offset localPos, double width) {
     final ratio = _calcRatio(localPos, width);
+    if (!_ticker.isAnimating) _ticker.repeat();
     setState(() => _dragRatio = ratio);
 
     final now = DateTime.now();
@@ -274,6 +287,9 @@ class _KawlaniSnakeSeekBarState extends State<KawlaniSnakeSeekBar>
       widget.onSeekRatio(finalRatio);
     }
     setState(() => _dragRatio = null);
+    if (!widget.isPlaying && _ticker.isAnimating) {
+      _ticker.stop();
+    }
   }
 
   @override
@@ -397,7 +413,12 @@ class _GlassTubeSnakePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _GlassTubeSnakePainter oldDelegate) => true;
+  bool shouldRepaint(covariant _GlassTubeSnakePainter oldDelegate) {
+    return oldDelegate.progress != progress ||
+        oldDelegate.phase != phase ||
+        oldDelegate.accent != accent ||
+        oldDelegate.isDragging != isDragging;
+  }
 }
 
 /// 2. الأفعى الصغيرة الشفافة لدرجات السرعة (تزحف في مكانها وتسرع مع كل درجة)
@@ -502,7 +523,11 @@ class _MiniSpeedSnakePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _MiniSpeedSnakePainter oldDelegate) => true;
+  bool shouldRepaint(covariant _MiniSpeedSnakePainter oldDelegate) {
+    return oldDelegate.phase != phase ||
+        oldDelegate.accent != accent ||
+        oldDelegate.isActive != isActive;
+  }
 }
 
 /// 3. حلقة الأنبوب الزجاجي الدائري: الأفعى تطارد الفأر بهدوء وتدخل النفق وتخرج من الجهة الأخرى
@@ -764,7 +789,9 @@ class _SnakeMouseChasePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _SnakeMouseChasePainter oldDelegate) => true;
+  bool shouldRepaint(covariant _SnakeMouseChasePainter oldDelegate) {
+    return oldDelegate.phase != phase || oldDelegate.accent != accent;
+  }
 }
 
 /// 4. أفعى داخل إناء زجاجي للصوت والإضاءة (HUD)
@@ -947,7 +974,12 @@ class _SnakeVesselPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _SnakeVesselPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _SnakeVesselPainter oldDelegate) {
+    return oldDelegate.ratio != ratio ||
+        oldDelegate.phase != phase ||
+        oldDelegate.accent != accent ||
+        oldDelegate.isBoost != isBoost;
+  }
 }
 
 /// 5. مؤشر تحميل دائري بالأفعى
@@ -1035,5 +1067,7 @@ class _SnakeLoaderPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _SnakeLoaderPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _SnakeLoaderPainter oldDelegate) {
+    return oldDelegate.phase != phase || oldDelegate.accent != accent;
+  }
 }

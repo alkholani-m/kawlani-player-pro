@@ -172,10 +172,10 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
       onTapUp: (details) async {
         if (!widget.isScreenLocked && _cumulativeSeekSeconds != 0) {
           final dx = details.localPosition.dx;
-          if (_cumulativeSeekSeconds > 0 && dx > width * 0.5) {
+          if (_cumulativeSeekSeconds > 0 && dx > width * 0.66) {
             await _applyStepSeek(10);
             return;
-          } else if (_cumulativeSeekSeconds < 0 && dx < width * 0.5) {
+          } else if (_cumulativeSeekSeconds < 0 && dx < width * 0.34) {
             await _applyStepSeek(-10);
             return;
           }
@@ -219,8 +219,9 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
           await _applyStepSeek(10);
         } else {
           _cumulativeSeekSeconds = 0;
+          final wasPlaying = widget.player.state.playing;
           widget.onTogglePlayPause();
-          final willPlay = !widget.player.state.playing;
+          final willPlay = !wasPlaying;
           _showHud(
             willPlay ? 'Play' : 'Pause',
             willPlay ? Icons.play_arrow_rounded : Icons.pause_rounded,
@@ -333,7 +334,6 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
       child: Stack(
         children: [
           widget.child,
-          // أفاعي السرعة الصغيرة الشفافة المتحركة في مكانها (2.0x | 2.2x | 2.5x | 3.0x)
           if (_isHoldingSpeed)
             Positioned(
               top: 22,

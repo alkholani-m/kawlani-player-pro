@@ -62,9 +62,77 @@ void main() async {
   );
 }
 
-class KawlaniPlayerApp extends StatelessWidget {
+class KawlaniPlayerApp extends StatefulWidget {
   final bool initialLocked;
   const KawlaniPlayerApp({super.key, required this.initialLocked});
+
+  @override
+  State<KawlaniPlayerApp> createState() => _KawlaniPlayerAppState();
+}
+
+class _KawlaniPlayerAppState extends State<KawlaniPlayerApp>
+    with WidgetsBindingObserver {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  bool _wasInBackground = false;
+  bool _isLockOverlayOpen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      _wasInBackground = true;
+    } else if (state == AppLifecycleState.resumed && _wasInBackground) {
+      _wasInBackground = false;
+      _checkAndShowLockOnResume();
+    }
+  }
+
+  Future<void> _checkAndShowLockOnResume() async {
+    if (_isLockOverlayOpen) return;
+    try {
+      bool locked = await AppLockService.isLockEnabled();
+      if (!locked) {
+        locked = await AppThemeController.isPatternEnabled();
+      }
+      if (locked && _navigatorKey.currentState != null) {
+        _isLockOverlayOpen = true;
+        await _navigatorKey.currentState!.push(
+          MaterialPageRoute(
+            fullscreenDialog: true,
+            builder: (lockCtx) => PopScope(
+              canPop: false,
+              child: LockScreen(
+                child: Builder(
+                  builder: (_) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (Navigator.of(lockCtx).canPop()) {
+                        Navigator.of(lockCtx).pop();
+                      }
+                    });
+                    return const SizedBox.shrink();
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        _isLockOverlayOpen = false;
+      }
+    } catch (_) {
+      _isLockOverlayOpen = false;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -88,6 +156,7 @@ class KawlaniPlayerApp extends StatelessWidget {
             ));
 
             return MaterialApp(
+              navigatorKey: _navigatorKey,
               title: 'KAWLANI Player',
               debugShowCheckedModeBanner: false,
               theme: ThemeData(
@@ -161,7 +230,7 @@ class KawlaniPlayerApp extends StatelessWidget {
                   },
                 );
               },
-              home: KawlaniSplashScreen(initialLocked: initialLocked),
+              home: KawlaniSplashScreen(initialLocked: widget.initialLocked),
             );
           },
         );

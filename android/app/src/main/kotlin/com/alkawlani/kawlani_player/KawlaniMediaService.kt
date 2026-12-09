@@ -21,6 +21,8 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import androidx.core.content.ContextCompat
+import java.util.concurrent.Executors
 
 class KawlaniMediaService : Service() {
     companion object {
@@ -40,6 +42,7 @@ class KawlaniMediaService : Service() {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val bgExecutor = Executors.newSingleThreadExecutor()
     private var mediaSession: MediaSession? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -125,9 +128,18 @@ class KawlaniMediaService : Service() {
                     val newPath = intent.getStringExtra("path")
                     if (!newPath.isNullOrEmpty() && newPath != currentPath) {
                         currentPath = newPath
-                        currentThumb = extractVideoThumbnail(newPath)
-                        currentThumb?.let { bmp ->
-                            dominantColor = extractDominantColor(bmp)
+                        currentThumb = null
+                        // استخراج الصورة المصغرة في خيط خلفي لمنع تجمد الواجهة
+                        bgExecutor.execute {
+                            val bmp = extractVideoThumbnail(newPath)
+                            val color = bmp?.let { extractDominantColor(it) } ?: dominantColor
+                            mainHandler.post {
+                                if (currentPath == newPath) {
+                                    currentThumb = bmp
+                                    dominantColor = color
+                                    postForegroundNotification()
+                                }
+                            }
                         }
                     }
                 }
@@ -213,12 +225,12 @@ class KawlaniMediaService : Service() {
             addAction(ACTION_CYCLE_MODE)
             addAction(ACTION_CLOSE)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(actionReceiver, filter, Context.RECEIVER_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            registerReceiver(actionReceiver, filter)
-        }
+        ContextCompat.registerReceiver(
+            this,
+            actionReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
     }
 
     private fun createNotificationChannel() {
@@ -251,7 +263,6 @@ class KawlaniMediaService : Service() {
             PendingIntent.getActivity(this, 0, openAppIntent, flags)
         } else null
 
-        // تسميات وأيقونات فيكتور نظيفة بدون إيموجي
         val modeTitle = when {
             isLooping -> "Repeat (1)"
             autoContinue -> "Auto Next"
@@ -405,6 +416,7 @@ class KawlaniMediaService : Service() {
 
     override fun onDestroy() {
         try {
+            bgExecutor.shutdownNow()
             if (wakeLock?.isHeld == true) {
                 wakeLock?.release()
             }

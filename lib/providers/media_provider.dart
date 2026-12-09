@@ -125,6 +125,8 @@ class MediaProvider extends ChangeNotifier {
   }
 
   Player? _bgAudioPlayer;
+  StreamSubscription<bool>? _bgCompletedSub;
+  StreamSubscription<bool>? _bgPlayingSub;
   List<BgAudioQueueItem> _bgQueue = [];
   int _bgIndex = 0;
   bool isBgAudioPlaying = false;
@@ -171,9 +173,17 @@ class MediaProvider extends ChangeNotifier {
 
   Timer? _realtimeDebounce;
   Timer? _pathPersistDebounce;
-  bool _observerAttached = false;
+  Timer? _thumbNotifyDebounce;
+  void Function(MethodCall)? _mediaChangeCallback;
 
   bool get hasMoreVideos => allVideos.length < _totalVideoCount;
+
+  void _scheduleThumbNotify() {
+    if (_thumbNotifyDebounce?.isActive ?? false) return;
+    _thumbNotifyDebounce = Timer(const Duration(milliseconds: 80), () {
+      notifyListeners();
+    });
+  }
 
   FilterOptionGroup _buildFilterOption() {
     return FilterOptionGroup(
@@ -310,7 +320,11 @@ class MediaProvider extends ChangeNotifier {
     _bgAudioPlayer ??= Player();
     await registerAndStopPreviousPlayer(_bgAudioPlayer!);
 
-    _bgAudioPlayer!.stream.completed.listen((completed) async {
+    await _bgCompletedSub?.cancel();
+    await _bgPlayingSub?.cancel();
+
+    _bgCompletedSub =
+        _bgAudioPlayer!.stream.completed.listen((completed) async {
       if (!completed || !bgAudioActive) return;
       if (bgLooping) {
         await _bgAudioPlayer?.seek(Duration.zero);
@@ -320,7 +334,7 @@ class MediaProvider extends ChangeNotifier {
       }
     });
 
-    _bgAudioPlayer!.stream.playing.listen((playing) async {
+    _bgPlayingSub = _bgAudioPlayer!.stream.playing.listen((playing) async {
       if (!bgAudioActive) return;
       if (isBgAudioPlaying != playing) {
         isBgAudioPlaying = playing;
@@ -367,6 +381,8 @@ class MediaProvider extends ChangeNotifier {
         'path': bgCurrentPath,
         'loop': bgLooping,
         'autoContinue': bgAutoContinue,
+        'hasPrevious': _bgQueue.length > 1 && _bgIndex > 0,
+        'hasNext': _bgQueue.length > 1 && _bgIndex < _bgQueue.length - 1,
         'isPlaying': isBgAudioPlaying,
         'accentColor':
             AppThemeController.activeTheme.value.primaryColor.toARGB32(),
@@ -377,6 +393,10 @@ class MediaProvider extends ChangeNotifier {
   Future<void> stopIndependentBackgroundAudio() async {
     bgAudioActive = false;
     isBgAudioPlaying = false;
+    await _bgCompletedSub?.cancel();
+    await _bgPlayingSub?.cancel();
+    _bgCompletedSub = null;
+    _bgPlayingSub = null;
     try {
       await _bgAudioPlayer?.pause();
       await _bgAudioPlayer?.stop();
@@ -410,13 +430,49 @@ class MediaProvider extends ChangeNotifier {
       }
 
       notifyListeners();
-      // ignore: unawaited_futures
-      loadMedia(silent: true);
       return true;
     } catch (e, st) {
       globalCrashNotifier.value = 'DELETE MEDIA ERROR:\n$e\n\n$st';
       return false;
     }
+  }
+
+  Future<void> updateRenamedMedia({
+    required String oldPath,
+    required String newPath,
+    required String newTitle,
+    String? mediaId,
+  }) async {
+    if (mediaId != null && mediaId.isNotEmpty) {
+      resolvedPathCache[mediaId] = newPath;
+      _schedulePersistPaths();
+    }
+    final idx = recentlyWatched.indexWhere(
+      (r) =>
+          (mediaId != null && mediaId.isNotEmpty && r.id == mediaId) ||
+          r.path == oldPath,
+    );
+    if (idx != -1) {
+      final old = recentlyWatched[idx];
+      recentlyWatched[idx] = RecentVideoItem(
+        id: old.id,
+        title: newTitle,
+        path: newPath,
+        positionMs: old.positionMs,
+        durationMs: old.durationMs,
+        width: old.width,
+        height: old.height,
+        durationSec: old.durationSec,
+      );
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+          _recentVideosKey,
+          jsonEncode(recentlyWatched.map((e) => e.toJson()).toList()),
+        );
+      } catch (_) {}
+    }
+    notifyListeners();
   }
 
   Future<void> shareMultipleAssets(List<AssetEntity> entities) async {
@@ -467,15 +523,15 @@ class MediaProvider extends ChangeNotifier {
   }
 
   void _attachRealtimeMediaWatcher() {
-    if (_observerAttached) return;
-    _observerAttached = true;
-    try {
-      PhotoManager.addChangeCallback((_) {
-        _realtimeDebounce?.cancel();
-        _realtimeDebounce = Timer(const Duration(seconds: 3), () {
-          loadMedia(silent: true);
-        });
+    if (_mediaChangeCallback != null) return;
+    _mediaChangeCallback = (_) {
+      _realtimeDebounce?.cancel();
+      _realtimeDebounce = Timer(const Duration(seconds: 3), () {
+        loadMedia(silent: true);
       });
+    };
+    try {
+      PhotoManager.addChangeCallback(_mediaChangeCallback!);
       PhotoManager.startChangeNotify();
     } catch (_) {}
   }
@@ -484,13 +540,24 @@ class MediaProvider extends ChangeNotifier {
   void dispose() {
     _realtimeDebounce?.cancel();
     _pathPersistDebounce?.cancel();
+    _thumbNotifyDebounce?.cancel();
+    _bgCompletedSub?.cancel();
+    _bgPlayingSub?.cancel();
+    if (_mediaChangeCallback != null) {
+      try {
+        PhotoManager.removeChangeCallback(_mediaChangeCallback!);
+      } catch (_) {}
+      _mediaChangeCallback = null;
+    }
     _bgAudioPlayer?.dispose();
     super.dispose();
   }
 
   Future<String?> resolveEntityPathFast(AssetEntity entity) async {
     final cached = resolvedPathCache[entity.id];
-    if (cached != null && cached.isNotEmpty) return cached;
+    if (cached != null && cached.isNotEmpty && await File(cached).exists()) {
+      return cached;
+    }
     try {
       final file = await entity.file;
       if (file != null && file.path.isNotEmpty) {
@@ -582,7 +649,7 @@ class MediaProvider extends ChangeNotifier {
           final diskBytes = await diskFile.readAsBytes();
           if (diskBytes.isNotEmpty) {
             thumbnailCache[videoId] = diskBytes;
-            notifyListeners();
+            _scheduleThumbNotify();
             return diskBytes;
           }
         }
@@ -607,7 +674,7 @@ class MediaProvider extends ChangeNotifier {
           thumbnailCache.remove(thumbnailCache.keys.first);
         }
         thumbnailCache[videoId] = bytes;
-        notifyListeners();
+        _scheduleThumbNotify();
 
         if (_diskThumbDir != null) {
           try {
@@ -759,7 +826,7 @@ class MediaProvider extends ChangeNotifier {
               counts[path.id] = count;
 
               final sampleAssets =
-                  await path.getAssetListPaged(page: 0, size: 3);
+                  await path.getAssetListPaged(page: 0, size: 10);
               final relPath = sampleAssets.isNotEmpty
                   ? sampleAssets.first.relativePath
                   : null;

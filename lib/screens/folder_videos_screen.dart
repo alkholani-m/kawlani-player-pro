@@ -307,6 +307,8 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
                   ? targetPath
                   : provider.resolvedPathCache[e.id],
               asset: e,
+              initialWidth: e.width,
+              initialHeight: e.height,
             ),
           )
           .toList();
@@ -321,6 +323,8 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
             mediaId: target.id,
             playlist: lazyQueue,
             initialIndex: index,
+            initialWidth: target.width,
+            initialHeight: target.height,
           ),
         ),
       );
@@ -575,7 +579,7 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
                   onTap: () {
                     Navigator.pop(ctx);
                     if (resolvedFile != null) {
-                      _renameFile(context, resolvedFile);
+                      _renameFile(context, resolvedFile, mediaId: video.id);
                     }
                   },
                 ),
@@ -644,11 +648,12 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
     );
   }
 
-  void _renameFile(BuildContext context, File file) {
+  void _renameFile(BuildContext context, File file, {String? mediaId}) {
     final oldName = file.path.split(Platform.pathSeparator).last;
     final controller = TextEditingController(text: oldName);
     final accent = AppThemeController.activeTheme.value.primaryColor;
     final textColor = AppThemeController.effectiveText;
+    final provider = context.read<MediaProvider>();
 
     showDialog(
       context: context,
@@ -674,6 +679,12 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
                 final newPath =
                     '${file.parent.path}${Platform.pathSeparator}$newName';
                 await file.rename(newPath);
+                await provider.updateRenamedMedia(
+                  oldPath: file.path,
+                  newPath: newPath,
+                  newTitle: newName,
+                  mediaId: mediaId,
+                );
                 if (ctx.mounted) Navigator.pop(ctx);
                 await _loadFolderVideos();
               } catch (e, st) {
