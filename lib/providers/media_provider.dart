@@ -234,7 +234,6 @@ class MediaProvider extends ChangeNotifier {
     });
   }
 
-  // --- إدارة الصوت المستقل في الخلفية ---
   void attachBgNotificationHandler() {
     _bgAudioChannel.setMethodCallHandler(_handleBgNotificationCall);
   }
@@ -248,12 +247,15 @@ class MediaProvider extends ChangeNotifier {
         break;
       case 'onNotificationTogglePlay':
         if (_bgAudioPlayer != null) {
-          if (_bgAudioPlayer!.state.playing) {
-            await _bgAudioPlayer!.pause();
-            isBgAudioPlaying = false;
-          } else {
+          final targetPlay = call.arguments is bool
+              ? (call.arguments as bool)
+              : !_bgAudioPlayer!.state.playing;
+          if (targetPlay) {
             await _bgAudioPlayer!.play();
             isBgAudioPlaying = true;
+          } else {
+            await _bgAudioPlayer!.pause();
+            isBgAudioPlaying = false;
           }
           await _syncBgServiceNotification();
           notifyListeners();
@@ -318,10 +320,13 @@ class MediaProvider extends ChangeNotifier {
       }
     });
 
-    _bgAudioPlayer!.stream.playing.listen((playing) {
+    _bgAudioPlayer!.stream.playing.listen((playing) async {
       if (!bgAudioActive) return;
-      isBgAudioPlaying = playing;
-      notifyListeners();
+      if (isBgAudioPlaying != playing) {
+        isBgAudioPlaying = playing;
+        await _syncBgServiceNotification();
+        notifyListeners();
+      }
     });
 
     await _bgAudioPlayer!.open(Media(filePath));
@@ -433,7 +438,7 @@ class MediaProvider extends ChangeNotifier {
       } else {
         await _shareChannel.invokeMethod('shareMultipleFiles', {
           'paths': paths,
-          'title': 'مشاركة ${paths.length} ملفات',
+          'title': 'Share ${paths.length} files',
         });
       }
     } catch (e) {
@@ -561,7 +566,6 @@ class MediaProvider extends ChangeNotifier {
     }
   }
 
-  // قراءة الصورة المصغرة من القرص أولاً بسرعة البرق، ثم توليدها وحفظها في مجلد التطبيق
   Future<Uint8List?> getThumbnailByIdOrEntity({
     required String videoId,
     AssetEntity? entity,
@@ -570,7 +574,6 @@ class MediaProvider extends ChangeNotifier {
     if (cached != null) return cached;
     if (videoId.isEmpty || _loadingThumbnails.contains(videoId)) return null;
 
-    // 1. فحص الكاش المحفوظ على القرص في مجلد التطبيق
     if (_diskThumbDir != null) {
       try {
         final safeName = videoId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
@@ -606,7 +609,6 @@ class MediaProvider extends ChangeNotifier {
         thumbnailCache[videoId] = bytes;
         notifyListeners();
 
-        // حفظ الصورة المصغرة على القرص للمرات القادمة
         if (_diskThumbDir != null) {
           try {
             final safeName =
@@ -637,7 +639,7 @@ class MediaProvider extends ChangeNotifier {
     final isExternalSd = relLower.contains('/storage/') &&
         !relLower.contains('/storage/emulated/0');
 
-    String locationHint = isExternalSd ? 'الذاكرة الخارجية SD' : 'ذاكرة الهاتف';
+    String locationHint = isExternalSd ? 'SD Card' : 'Internal Storage';
     if (relLower.contains('android/media')) {
       locationHint = '$locationHint • Android/media';
     } else if (relLower.contains('dcim')) {
@@ -694,7 +696,7 @@ class MediaProvider extends ChangeNotifier {
     if (!silent) {
       isLoading = true;
       errorDetails = null;
-      diagnosticLog = 'جاري التحقق السريع من المجلدات...';
+      diagnosticLog = 'Scanning media folders...';
       notifyListeners();
     }
 
@@ -795,11 +797,9 @@ class MediaProvider extends ChangeNotifier {
       folderSubtitles = subtitles;
       folderCategories = categories;
 
-      // عرض الواجهة فوراً للمستخدم دون انتظار تحميل الموسيقى أو الصور في الخلفية
       isLoading = false;
       notifyListeners();
 
-      // تحميل كسول في الخلفية لبقية العناصر بعد فتح الواجهة
       // ignore: unawaited_futures
       _lazyLoadSecondaryAssets(filterOption);
     } catch (e, stack) {
@@ -921,10 +921,15 @@ class MediaProvider extends ChangeNotifier {
   }
 
   Future<void> saveWatchProgress(RecentVideoItem item) async {
-    recentlyWatched.removeWhere((e) => e.path == item.path);
+    if (item.durationMs <= 0) return;
+    recentlyWatched.removeWhere(
+      (e) =>
+          (item.id.isNotEmpty && e.id == item.id) ||
+          (item.path.isNotEmpty && e.path == item.path),
+    );
     recentlyWatched.insert(0, item);
-    if (recentlyWatched.length > 15) {
-      recentlyWatched = recentlyWatched.sublist(0, 15);
+    if (recentlyWatched.length > 20) {
+      recentlyWatched = recentlyWatched.sublist(0, 20);
     }
     if (item.id.isNotEmpty && !thumbnailCache.containsKey(item.id)) {
       // ignore: unawaited_futures
@@ -952,10 +957,14 @@ class MediaProvider extends ChangeNotifier {
     } catch (_) {}
   }
 
-  int getSavedPositionMs(String path) {
-    final match = recentlyWatched.where((e) => e.path == path);
-    if (match.isNotEmpty) {
-      return match.first.positionMs;
+  int getSavedPositionMs(String path, {String? mediaId}) {
+    for (final item in recentlyWatched) {
+      if (mediaId != null && mediaId.isNotEmpty && item.id == mediaId) {
+        return item.positionMs;
+      }
+      if (path.isNotEmpty && item.path == path) {
+        return item.positionMs;
+      }
     }
     return 0;
   }

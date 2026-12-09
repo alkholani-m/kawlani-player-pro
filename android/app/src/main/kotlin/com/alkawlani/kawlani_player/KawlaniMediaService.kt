@@ -251,16 +251,17 @@ class KawlaniMediaService : Service() {
             PendingIntent.getActivity(this, 0, openAppIntent, flags)
         } else null
 
+        // تسميات وأيقونات فيكتور نظيفة بدون إيموجي
         val modeTitle = when {
-            isLooping -> "🔂 تكرار (1)"
-            autoContinue -> "⏭ متواصل"
-            else -> "⏹ إيقاف بعده"
+            isLooping -> "Repeat (1)"
+            autoContinue -> "Auto Next"
+            else -> "Stop After"
         }
 
         val modeIcon = when {
             isLooping -> android.R.drawable.ic_popup_sync
             autoContinue -> android.R.drawable.ic_media_ff
-            else -> android.R.drawable.ic_media_pause
+            else -> android.R.drawable.checkbox_off_background
         }
 
         val stateBuilder = PlaybackState.Builder()
@@ -306,26 +307,26 @@ class KawlaniMediaService : Service() {
             .setColorized(true)
             .setOngoing(isPlaying)
             .setOnlyAlertOnce(true)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setStyle(mediaStyle)
             .addAction(
                 Notification.Action.Builder(
                     android.R.drawable.ic_media_previous,
-                    "⏮ السابق",
+                    "Previous",
                     pendingAction(ACTION_PREV, 1)
                 ).build()
             )
             .addAction(
                 Notification.Action.Builder(
                     if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-                    if (isPlaying) "⏸ إيقاف" else "▶ تشغيل",
+                    if (isPlaying) "Pause" else "Play",
                     pendingAction(ACTION_TOGGLE_PLAY, 2)
                 ).build()
             )
             .addAction(
                 Notification.Action.Builder(
                     android.R.drawable.ic_media_next,
-                    "⏭ التالي",
+                    "Next",
                     pendingAction(ACTION_NEXT, 3)
                 ).build()
             )
@@ -339,7 +340,7 @@ class KawlaniMediaService : Service() {
             .addAction(
                 Notification.Action.Builder(
                     android.R.drawable.ic_menu_close_clear_cancel,
-                    "✕ إغلاق",
+                    "Close",
                     pendingAction(ACTION_CLOSE, 5)
                 ).build()
             )

@@ -93,14 +93,13 @@ class _PlayerScreenState extends State<PlayerScreen>
   double _volumeBoostPercent = 100.0;
   double _preMuteVolume = 100.0;
   PlayerRotationMode _rotationMode = PlayerRotationMode.autoRotate;
-  // الوضع الطبيعي (احتواء كامل للصورة بأبعادها الأصلية دون اقتصاص)
   VideoFitMode _fitMode = VideoFitMode.contain;
   String? _hudStatusMessage;
   Timer? _hudTimer;
   Timer? _revealSafetyTimer;
+  Timer? _progressAutoSaveTimer;
   String? _playerError;
   Timer? _hideTimer;
-  Timer? _sleepTimer;
 
   String get _currentTitle =>
       _queue.isNotEmpty ? _queue[_currentIndex].title : widget.title;
@@ -167,30 +166,27 @@ class _PlayerScreenState extends State<PlayerScreen>
         ),
       );
 
-      // إبقاء شاشة التحميل بالأفعى حتى تستقر أبعاد الفيديو الفعلي والإطار الأول بدون أي انكسار
-      _player.stream.width.listen((w) {
+      // مراقبة أبعاد الفيديو الفعلي (videoParams) لمنع ظهور الفيديو قبل اكتمال تحجيمه
+      _player.stream.videoParams.listen((params) {
         if (!mounted || _isDisposed) return;
-        final h = _player.state.height ?? 0;
-        if ((w ?? 0) > 0 && h > 0 && !_isVideoSurfaceReady) {
-          _scheduleRevealAfterLayout();
-        }
-      });
-
-      _player.stream.height.listen((h) {
-        if (!mounted || _isDisposed) return;
-        final w = _player.state.width ?? 0;
-        if (w > 0 && (h ?? 0) > 0 && !_isVideoSurfaceReady) {
-          _scheduleRevealAfterLayout();
+        final dw = params.dw ?? params.w ?? 0;
+        final dh = params.dh ?? params.h ?? 0;
+        if (dw > 0 && dh > 0 && !_isVideoSurfaceReady) {
+          _revealAfterFrameSettled();
         }
       });
 
       _player.stream.playing.listen((playing) {
         if (_isDisposed) return;
         if (playing && !_isVideoSurfaceReady) {
-          _scheduleRevealAfterLayout();
+          final w = _player.state.width ?? 0;
+          final h = _player.state.height ?? 0;
+          if (w > 0 && h > 0) {
+            _revealAfterFrameSettled();
+          }
         }
         if (_backgroundAudioActive) {
-          _syncBackgroundNotification();
+          _syncBackgroundNotification(isPlaying: playing);
         }
       });
 
@@ -211,6 +207,14 @@ class _PlayerScreenState extends State<PlayerScreen>
         }
       });
 
+      // مؤقت حفظ تلقائي للتقدم كل 4 ثوانٍ حتى لا يضيع التقدم أبداً
+      _progressAutoSaveTimer =
+          Timer.periodic(const Duration(seconds: 4), (_) {
+        if (!_isDisposed && !_isExiting && _player.state.playing) {
+          _saveProgress();
+        }
+      });
+
       _loadCurrentMedia();
     } catch (e, st) {
       _playerError = 'PLAYER INITIALIZATION ERROR:\n$e\n\n$st';
@@ -219,13 +223,14 @@ class _PlayerScreenState extends State<PlayerScreen>
     _startHideTimer();
   }
 
-  void _scheduleRevealAfterLayout() {
+  void _revealAfterFrameSettled() {
     _revealSafetyTimer?.cancel();
-    // انتظار 140ms بعد قراءة أبعاد الفيديو ليستقر سطح العرض تماماً قبل إظهاره
-    _revealSafetyTimer = Timer(const Duration(milliseconds: 140), () {
-      if (mounted && !_isDisposed && !_isVideoSurfaceReady) {
-        setState(() => _isVideoSurfaceReady = true);
-      }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      Future<void>.delayed(const Duration(milliseconds: 95), () {
+        if (mounted && !_isDisposed && !_isVideoSurfaceReady) {
+          setState(() => _isVideoSurfaceReady = true);
+        }
+      });
     });
   }
 
@@ -242,12 +247,15 @@ class _PlayerScreenState extends State<PlayerScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (_isDisposed || _isExiting) return;
-    if ((state == AppLifecycleState.paused ||
-            state == AppLifecycleState.inactive) &&
-        _player.state.playing &&
-        !_backgroundAudioActive) {
-      _backgroundAudioActive = true;
-      _syncBackgroundNotification();
+    // عند سحب ستارة الإشعارات أو مغادرة الشاشة: إيقاف مؤقت فقط وعدم التحويل التلقائي للخلفية
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused) {
+      _saveProgress();
+      if (!_backgroundAudioActive && _player.state.playing) {
+        _player.pause();
+      } else if (_backgroundAudioActive) {
+        _syncBackgroundNotification();
+      }
     }
   }
 
@@ -333,7 +341,6 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
-  // خروج ناعم بدون اهتزاز: أولاً نعيد الوضع العمودي ونستقر قبل الرجوع للقائمة
   Future<void> _exitPlayerSmoothly() async {
     if (_isExiting) return;
     _isExiting = true;
@@ -373,7 +380,6 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    await Future<void>.delayed(const Duration(milliseconds: 110));
 
     if (mounted) {
       Navigator.of(context).pop();
@@ -397,7 +403,6 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
       _activeResolvedPath = resolved;
 
-      // تحضير مسار الفيديو التالي بصمت في الخلفية بينما تشاهد الحالي
       if (_hasNext) {
         // ignore: unawaited_futures
         _queue[_currentIndex + 1].resolvePath(_mediaProvider);
@@ -418,21 +423,24 @@ class _PlayerScreenState extends State<PlayerScreen>
 
       _mediaProvider?.markVideoAsSeen(_currentId);
 
-      final savedMs =
-          _mediaProvider?.getSavedPositionMs(_activeResolvedPath) ?? 0;
-      if (savedMs > 2000 && mounted && !_isDisposed) {
+      // استئناف التقدم المحفوظ بالمعرّف أو المسار
+      final savedMs = _mediaProvider?.getSavedPositionMs(
+            _activeResolvedPath,
+            mediaId: _currentId,
+          ) ??
+          0;
+      if (savedMs > 1500 && mounted && !_isDisposed) {
         await _player.seek(Duration(milliseconds: savedMs));
       }
 
-      // ضمان ظهور الفيديو بعد استقراره حتى لو لم يُطلق حدث تغير العرض
-      _revealSafetyTimer = Timer(const Duration(milliseconds: 220), () {
+      _revealSafetyTimer = Timer(const Duration(milliseconds: 420), () {
         if (mounted && !_isDisposed && !_isVideoSurfaceReady) {
           setState(() => _isVideoSurfaceReady = true);
         }
       });
 
       if (_backgroundAudioActive && !_isDisposed) {
-        await _syncBackgroundNotification();
+        await _syncBackgroundNotification(isPlaying: true);
       }
     } catch (e, st) {
       if (mounted && !_isDisposed) {
@@ -482,6 +490,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       final currentlyPlaying = _player.state.playing;
       if (currentlyPlaying) {
         await _player.pause();
+        _saveProgress();
       } else {
         await _player.play();
       }
@@ -501,7 +510,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             _isMuted = true;
             _volumeBoostPercent = 0.0;
           });
-          _showHudBanner('تم كتم صوت الهاتف');
+          _showHudBanner('Muted');
         }
       } else {
         final restore = _preMuteVolume > 5.0 ? _preMuteVolume : 70.0;
@@ -511,7 +520,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             _isMuted = false;
             _volumeBoostPercent = restore;
           });
-          _showHudBanner('صوت الهاتف: ${restore.round()}%');
+          _showHudBanner('Volume: ${restore.round()}%');
         }
       }
     } catch (_) {}
@@ -524,7 +533,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       VideoFitMode.fill => VideoFitMode.contain,
     };
     setState(() => _fitMode = next);
-    _showHudBanner('ملاءمة الشاشة: ${_fitModeLabel()}');
+    _showHudBanner('Fit: ${_fitModeLabel()}');
     _startHideTimer();
   }
 
@@ -538,9 +547,9 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   String _fitModeLabel() {
     return switch (_fitMode) {
-      VideoFitMode.contain => 'طبيعي',
-      VideoFitMode.cover => 'ملء الشاشة',
-      VideoFitMode.fill => 'تمديد',
+      VideoFitMode.contain => 'Original',
+      VideoFitMode.cover => 'Fill Screen',
+      VideoFitMode.fill => 'Stretch',
     };
   }
 
@@ -579,7 +588,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
       if (mounted) {
         setState(() => _rotationMode = next);
-        _showHudBanner('الاتجاه: ${_rotationLabel()}');
+        _showHudBanner('Orientation: ${_rotationLabel()}');
       }
     } catch (_) {}
   }
@@ -630,7 +639,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         },
       );
       if (nextState) {
-        _showHudBanner('وضع الصوت المستمر مفعّل (يمكنك الخروج والتصفح)');
+        _showHudBanner('Background Audio Active');
       }
     } catch (e) {
       if (mounted) {
@@ -639,7 +648,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
-  Future<void> _syncBackgroundNotification() async {
+  Future<void> _syncBackgroundNotification({bool? isPlaying}) async {
     try {
       await _bgAudioChannel.invokeMethod('updateNotification', {
         'title': _currentTitle,
@@ -648,7 +657,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         'autoContinue': _autoContinueNext,
         'hasPrevious': _hasPrevious,
         'hasNext': _hasNext,
-        'isPlaying': _player.state.playing,
+        'isPlaying': isPlaying ?? _player.state.playing,
         'accentColor':
             AppThemeController.activeTheme.value.primaryColor.toARGB32(),
       });
@@ -683,7 +692,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _hideTimer?.cancel();
     _hudTimer?.cancel();
     _revealSafetyTimer?.cancel();
-    _sleepTimer?.cancel();
+    _progressAutoSaveTimer?.cancel();
     if (_mediaProvider?.bgAudioActive == true) {
       _mediaProvider!.attachBgNotificationHandler();
     } else {
@@ -832,7 +841,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                           ),
                         ),
                         IconButton(
-                          tooltip: 'إغلاق',
+                          tooltip: 'Close',
                           icon: const Icon(Icons.close_rounded,
                               color: Colors.white70),
                           onPressed: () => Navigator.pop(ctx),
@@ -1009,6 +1018,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       },
       child: Scaffold(
         backgroundColor: Colors.black,
+        resizeToAvoidBottomInset: false,
         body: KawlaniGestureOverlay(
           player: _player,
           isScreenLocked: _isScreenLocked,
@@ -1043,10 +1053,10 @@ class _PlayerScreenState extends State<PlayerScreen>
                     : Video(
                         controller: _controller,
                         fit: _currentBoxFit(),
+                        fill: Colors.black,
                         controls: NoVideoControls,
                       ),
               ),
-              // ستار تحميل بالأفعى يغطي الفيديو حتى يستقر حجمه وأول إطار بدون انكسار أو قفزة
               if (!_backgroundAudioActive &&
                   !_isVideoSurfaceReady &&
                   _playerError == null)
@@ -1373,7 +1383,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                                       : null,
                                 ),
                                 IconButton(
-                                  tooltip: 'ملاءمة الشاشة (${_fitModeLabel()})',
+                                  tooltip: 'Fit (${_fitModeLabel()})',
                                   icon: Icon(_fitModeIcon(),
                                       color: _fitMode != VideoFitMode.contain
                                           ? accent

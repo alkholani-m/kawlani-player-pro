@@ -10,6 +10,7 @@ import '../main.dart';
 import '../providers/media_provider.dart';
 import '../widgets/kawlani_fast_scrollbar.dart';
 import '../widgets/kawlani_snake_widgets.dart';
+import 'audio_player_screen.dart';
 import 'folder_videos_screen.dart';
 import 'player_screen.dart';
 import 'settings_screen.dart';
@@ -24,12 +25,13 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   static const _shareChannel =
       MethodChannel('com.alkawlani.kawlani_player/share');
+  static const _externalMediaChannel =
+      MethodChannel('com.alkawlani.kawlani_player/external_media');
 
   int _currentTab = 0;
   bool _isSearching = false;
   bool _isOpeningMedia = false;
 
-  // وضع التحديد المتعدد للفيديوهات
   bool _isSelectionMode = false;
   final Set<String> _selectedVideoIds = <String>{};
 
@@ -51,8 +53,55 @@ class _HomeScreenState extends State<HomeScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         AppUpdateService.checkForUpdates(context);
+        _initExternalMediaListener();
       }
     });
+  }
+
+  Future<void> _initExternalMediaListener() async {
+    _externalMediaChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onExternalMediaOpened' && call.arguments is Map) {
+        await _launchExternalPayload(call.arguments as Map);
+      }
+    });
+    try {
+      final initial = await _externalMediaChannel
+          .invokeMethod('getInitialExternalMedia');
+      if (initial != null && mounted) {
+        await _launchExternalPayload(initial);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _launchExternalPayload(Map data) async {
+    final path = (data['path'] as String?) ?? '';
+    final title = (data['title'] as String?) ?? 'External Media';
+    final isAudio = (data['isAudio'] as bool?) ?? false;
+    if (path.isEmpty || !mounted) return;
+
+    if (isAudio) {
+      await Navigator.push(
+        context,
+        _smoothFadeRoute(
+          AudioPlayerScreen(
+            filePath: path,
+            title: title,
+            mediaId: path,
+          ),
+        ),
+      );
+    } else {
+      await Navigator.push(
+        context,
+        _smoothFadeRoute(
+          PlayerScreen(
+            filePath: path,
+            title: title,
+            mediaId: path,
+          ),
+        ),
+      );
+    }
   }
 
   @override
@@ -63,6 +112,17 @@ class _HomeScreenState extends State<HomeScreen> {
     _videosScrollController.dispose();
     _musicScrollController.dispose();
     super.dispose();
+  }
+
+  Route<T> _smoothFadeRoute<T>(Widget page) {
+    return PageRouteBuilder<T>(
+      pageBuilder: (_, __, ___) => page,
+      transitionDuration: const Duration(milliseconds: 180),
+      reverseTransitionDuration: const Duration(milliseconds: 160),
+      transitionsBuilder: (_, animation, __, child) {
+        return FadeTransition(opacity: animation, child: child);
+      },
+    );
   }
 
   void _exitSelectionMode() {
@@ -128,10 +188,10 @@ class _HomeScreenState extends State<HomeScreen> {
         final directName = hasName ? ' $savedName' : '';
 
         final quotes = <String>[
-          'كيف الحال$callName؟',
-          'إذا لم تنهض اليوم لن تنهض غداً',
-          'هل تريد تحقيق أحلامك؟ قم الآن',
-          'اسعَ الآن، فالنجاح ينتظر خطوتك الأولى',
+          'الإتقان في العمل هو البصمة التي تبقى بعدك',
+          'الخطوة التي تبدأها اليوم تصنع الفارق غداً',
+          'استثمر وقتك بذكاء، فالنجاح يصنعه الاستمرار',
+          'اجعل كل يوم خطوة أقرب نحو طموحك الكبير',
         ];
         final activeQuote = quotes[_motivationTick % quotes.length];
 
@@ -158,11 +218,11 @@ class _HomeScreenState extends State<HomeScreen> {
           subline = activeQuote;
           icon = Icons.auto_awesome_rounded;
         } else if (isMorning) {
-          headline = 'صباح الخير$directName';
+          headline = 'صباح الهمّة والإنجاز$directName';
           subline = activeQuote;
           icon = Icons.wb_sunny_rounded;
         } else {
-          headline = 'مساء الخير$directName';
+          headline = 'مساء الهمّة والإنجاز$directName';
           subline = activeQuote;
           icon = Icons.nights_stay_rounded;
         }
@@ -296,7 +356,7 @@ class _HomeScreenState extends State<HomeScreen> {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('يعمل الآن كصوت في الخلفية: ${target.title}'),
+              content: Text('Background Audio: ${target.title}'),
               duration: const Duration(seconds: 2),
             ),
           );
@@ -320,8 +380,8 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!context.mounted) return;
       await Navigator.push(
         context,
-        MaterialPageRoute(
-          builder: (_) => PlayerScreen(
+        _smoothFadeRoute(
+          PlayerScreen(
             filePath: targetPath,
             title: target.title ?? 'Media',
             mediaId: target.id,
@@ -337,6 +397,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  // فتح الصوتيات في مشغل الصوتيات المستقل الجديد AudioPlayerScreen
   Future<void> _openAudiosList(
     BuildContext context,
     MediaProvider provider,
@@ -369,8 +430,8 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!context.mounted) return;
       await Navigator.push(
         context,
-        MaterialPageRoute(
-          builder: (_) => PlayerScreen(
+        _smoothFadeRoute(
+          AudioPlayerScreen(
             filePath: targetPath,
             title: target.title ?? 'Audio Track',
             mediaId: target.id,
@@ -395,7 +456,7 @@ class _HomeScreenState extends State<HomeScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذرت المشاركة: $e')),
+          SnackBar(content: Text('Share failed: $e')),
         );
       }
     }
@@ -512,18 +573,18 @@ class _HomeScreenState extends State<HomeScreen> {
         backgroundColor: AppThemeController.effectiveSurface,
         title: Text(
           targets.length == 1
-              ? 'حذف الفيديو؟'
-              : 'حذف ${targets.length} فيديوهات؟',
+              ? 'Delete Video?'
+              : 'Delete ${targets.length} Videos?',
           style: TextStyle(color: textColor),
         ),
         content: Text(
-          'سيتم حذف الملفات المحددة نهائياً من ذاكرة الهاتف.',
+          'Selected files will be permanently deleted from device storage.',
           style: TextStyle(color: AppThemeController.effectiveSubText),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('إلغاء'),
+            child: const Text('Cancel'),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
@@ -531,7 +592,7 @@ class _HomeScreenState extends State<HomeScreen> {
               foregroundColor: Colors.white,
             ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('حذف نهائي'),
+            child: const Text('Delete'),
           ),
         ],
       ),
@@ -545,7 +606,7 @@ class _HomeScreenState extends State<HomeScreen> {
           SnackBar(
             backgroundColor: ok ? accent : Colors.redAccent,
             content: Text(
-              ok ? 'تم الحذف بنجاح' : 'تعذر حذف بعض الملفات',
+              ok ? 'Deleted successfully' : 'Failed to delete some files',
               style: const TextStyle(color: Colors.black),
             ),
           ),
@@ -581,7 +642,7 @@ class _HomeScreenState extends State<HomeScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  'المحدد: ${selectedEntities.length} فيديو',
+                  'Selected: ${selectedEntities.length} videos',
                   style: TextStyle(
                     color: textColor,
                     fontWeight: FontWeight.bold,
@@ -591,7 +652,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 12),
                 ListTile(
                   leading: Icon(Icons.share_rounded, color: accent),
-                  title: Text('مشاركة المحدد (${selectedEntities.length})',
+                  title: Text('Share Selected (${selectedEntities.length})',
                       style: TextStyle(color: textColor)),
                   onTap: () async {
                     Navigator.pop(ctx);
@@ -600,7 +661,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 ListTile(
                   leading: Icon(Icons.info_outline_rounded, color: accent),
-                  title: Text('الخصائص وإجمالي الحجم',
+                  title: Text('Properties & Total Size',
                       style: TextStyle(color: textColor)),
                   onTap: () async {
                     Navigator.pop(ctx);
@@ -613,17 +674,17 @@ class _HomeScreenState extends State<HomeScreen> {
                       context: context,
                       builder: (dCtx) => AlertDialog(
                         backgroundColor: cardColor,
-                        title: Text('خصائص العناصر المحددة',
+                        title: Text('Selection Properties',
                             style: TextStyle(color: textColor)),
                         content: Column(
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            _propRow('عدد الفيديوهات:',
-                                '${selectedEntities.length} فيديو'),
+                            _propRow('Count:',
+                                '${selectedEntities.length} videos'),
                             _propRow(
-                                'إجمالي الحجم:', _formatBytes(totalBytes)),
-                            _propRow('إجمالي المدة الزمنية:',
+                                'Total Size:', _formatBytes(totalBytes)),
+                            _propRow('Total Duration:',
                                 _formatDuration(totalSeconds)),
                           ],
                         ),
@@ -633,7 +694,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 backgroundColor: accent,
                                 foregroundColor: Colors.black),
                             onPressed: () => Navigator.pop(dCtx),
-                            child: const Text('حسناً'),
+                            child: const Text('OK'),
                           ),
                         ],
                       ),
@@ -643,7 +704,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ListTile(
                   leading: const Icon(Icons.delete_outline_rounded,
                       color: Colors.redAccent),
-                  title: const Text('حذف المحدد',
+                  title: const Text('Delete Selected',
                       style: TextStyle(color: Colors.redAccent)),
                   onTap: () {
                     Navigator.pop(ctx);
@@ -707,7 +768,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ListTile(
                   leading: Icon(Icons.play_circle_fill_rounded, color: accent),
                   title:
-                      Text('تشغيل الفيديو', style: TextStyle(color: textColor)),
+                      Text('Play Video', style: TextStyle(color: textColor)),
                   onTap: () {
                     Navigator.pop(ctx);
                     _openVideosList(context, provider, list, index);
@@ -715,7 +776,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 ListTile(
                   leading: Icon(Icons.headphones_rounded, color: accent),
-                  title: Text('تشغيل كصوت في الخلفية',
+                  title: Text('Play as Background Audio',
                       style: TextStyle(color: textColor)),
                   onTap: () {
                     Navigator.pop(ctx);
@@ -731,7 +792,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ListTile(
                   leading: Icon(Icons.share_rounded, color: accent),
                   title:
-                      Text('مشاركة الفيديو', style: TextStyle(color: textColor)),
+                      Text('Share Video', style: TextStyle(color: textColor)),
                   onTap: () {
                     Navigator.pop(ctx);
                     if (resolvedFile != null) {
@@ -744,7 +805,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   leading: Icon(Icons.drive_file_rename_outline_rounded,
                       color: accent),
                   title:
-                      Text('إعادة تسمية', style: TextStyle(color: textColor)),
+                      Text('Rename', style: TextStyle(color: textColor)),
                   onTap: () {
                     Navigator.pop(ctx);
                     if (resolvedFile != null) {
@@ -754,7 +815,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 ListTile(
                   leading: Icon(Icons.info_outline_rounded, color: accent),
-                  title: Text('الخصائص والمسار',
+                  title: Text('Properties & Path',
                       style: TextStyle(color: textColor)),
                   onTap: () {
                     Navigator.pop(ctx);
@@ -771,7 +832,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ListTile(
                   leading: const Icon(Icons.delete_outline_rounded,
                       color: Colors.redAccent),
-                  title: const Text('حذف الفيديو',
+                  title: const Text('Delete Video',
                       style: TextStyle(color: Colors.redAccent)),
                   onTap: () {
                     Navigator.pop(ctx);
@@ -939,6 +1000,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final isDark = AppThemeController.isDarkMode.value;
 
     return Scaffold(
+      resizeToAvoidBottomInset: false,
       appBar: AppBar(
         leading: _isSelectionMode
             ? IconButton(
@@ -948,7 +1010,7 @@ class _HomeScreenState extends State<HomeScreen> {
             : null,
         title: _isSelectionMode
             ? Text(
-                'تم تحديد ${_selectedVideoIds.length}',
+                'Selected ${_selectedVideoIds.length}',
                 style: TextStyle(color: textColor, fontWeight: FontWeight.bold),
               )
             : _isSearching
@@ -957,7 +1019,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     autofocus: true,
                     style: TextStyle(color: textColor),
                     decoration: InputDecoration(
-                      hintText: 'ابحث في المجلدات والفيديوهات والموسيقى...',
+                      hintText: 'Search folders, videos & music...',
                       hintStyle:
                           TextStyle(color: textColor.withValues(alpha: 0.5)),
                       border: InputBorder.none,
@@ -1006,7 +1068,7 @@ class _HomeScreenState extends State<HomeScreen> {
         actions: [
           if (_isSelectionMode) ...[
             IconButton(
-              tooltip: 'تحديد الكل',
+              tooltip: 'Select All',
               icon: const Icon(Icons.select_all_rounded),
               onPressed: () {
                 setState(() {
@@ -1022,13 +1084,13 @@ class _HomeScreenState extends State<HomeScreen> {
               },
             ),
             IconButton(
-              tooltip: 'خيارات المحدد',
+              tooltip: 'Selection Options',
               icon: Icon(Icons.more_vert_rounded, color: accent),
               onPressed: () => _showBatchSelectionOptions(context, provider),
             ),
           ] else if (_currentTab != 3) ...[
             IconButton(
-              tooltip: isDark ? 'الوضع النهاري' : 'الوضع الليلي',
+              tooltip: isDark ? 'Light Mode' : 'Dark Mode',
               icon: Icon(
                 isDark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
                 color: isDark ? const Color(0xFFEAB308) : accent,
@@ -1057,6 +1119,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             if (_currentTab == 0)
               IconButton(
+                tooltip: provider.isGridView ? 'List View' : 'Grid View',
                 icon: Icon(provider.isGridView
                     ? Icons.view_list_rounded
                     : Icons.grid_view_rounded),
@@ -1065,7 +1128,7 @@ class _HomeScreenState extends State<HomeScreen> {
             else ...[
               if (_currentTab == 1)
                 IconButton(
-                  tooltip: 'تحديد متعدد',
+                  tooltip: 'Multi-Select',
                   icon: const Icon(Icons.check_circle_outline_rounded),
                   onPressed: () {
                     setState(() {
@@ -1085,7 +1148,6 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       body: Column(
         children: [
-          // شريط مصغر يظهر عند عمل صوت مستمر في الخلفية أثناء تصفح التطبيق
           if (provider.bgAudioActive)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -1132,8 +1194,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       final last = provider.recentlyWatched.first;
                       Navigator.push(
                         context,
-                        MaterialPageRoute(
-                          builder: (_) => PlayerScreen(
+                        _smoothFadeRoute(
+                          PlayerScreen(
                             filePath: last.path,
                             title: last.title,
                             mediaId: last.id,
@@ -1210,8 +1272,8 @@ class _HomeScreenState extends State<HomeScreen> {
     required Color accent,
     bool isNew = false,
     AssetEntity? entity,
-    double width = 122,
-    double height = 70,
+    double width = 118,
+    double height = 68,
   }) {
     final Uint8List? cachedBytes = provider.thumbnailCache[videoId];
     if (cachedBytes == null && videoId.isNotEmpty) {
@@ -1403,14 +1465,13 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             if (provider.searchQuery.trim().isEmpty)
               _buildSmartGreetingBanner(accent, cardColor),
-            // عرض نتائج بحث الفيديوهات مباشرة في الشاشة الرئيسية عند البحث
             if (matchingVideos.isNotEmpty) ...[
               Row(
                 children: [
                   Icon(Icons.video_library_rounded, color: accent, size: 18),
                   const SizedBox(width: 8),
                   Text(
-                    'نتائج الفيديوهات (${matchingVideos.length})',
+                    'Matching Videos (${matchingVideos.length})',
                     style: TextStyle(
                       color: textColor,
                       fontWeight: FontWeight.bold,
@@ -1524,8 +1585,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       onTap: () {
                         Navigator.push(
                           context,
-                          MaterialPageRoute(
-                            builder: (_) => PlayerScreen(
+                          _smoothFadeRoute(
+                            PlayerScreen(
                               filePath: item.path,
                               title: item.title,
                               mediaId: item.id,
@@ -1624,9 +1685,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   return InkWell(
                     onTap: () => Navigator.push(
                       context,
-                      MaterialPageRoute(
-                        builder: (_) => FolderVideosScreen(folder: folder),
-                      ),
+                      _smoothFadeRoute(FolderVideosScreen(folder: folder)),
                     ),
                     borderRadius: BorderRadius.circular(14),
                     child: Container(
@@ -1694,9 +1753,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   return InkWell(
                     onTap: () => Navigator.push(
                       context,
-                      MaterialPageRoute(
-                        builder: (_) => FolderVideosScreen(folder: folder),
-                      ),
+                      _smoothFadeRoute(FolderVideosScreen(folder: folder)),
                     ),
                     borderRadius: BorderRadius.circular(14),
                     child: Container(
@@ -1772,7 +1829,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
- Widget _buildVideosTab(
+  Widget _buildVideosTab(
       MediaProvider provider, Color accent, Color cardColor) {
     final videos = provider.filteredVideos;
     final textColor = AppThemeController.effectiveText;
@@ -1817,7 +1874,6 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // عمود الخط الزمني المترابط والعقدة المتوهجة
                   SizedBox(
                     width: 24,
                     child: Column(
@@ -1862,7 +1918,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   const SizedBox(width: 6),
-                  // محتوى عنصر الفيديو بانسيابية متصلة بدون صناديق منفصلة ثقيلة
                   Expanded(
                     child: InkWell(
                       onTap: () {

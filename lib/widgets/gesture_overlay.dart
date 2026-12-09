@@ -43,12 +43,10 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
   double? _hudProgress;
   bool _hudIsBoost = false;
 
-  // حالة الضغط المستمر والسرعة المدرجة
   bool _isHoldingSpeed = false;
   int _holdSpeedIndex = 0;
   double _holdStartX = 0.0;
 
-  // حالة التقديم/الترجيع التراكمي السريع (+10s -> +20s -> +30s...)
   int _cumulativeSeekSeconds = 0;
   Timer? _cumulativeResetTimer;
 
@@ -124,7 +122,6 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
   Future<void> _applyStepSeek(int stepSeconds) async {
     _cumulativeResetTimer?.cancel();
 
-    // إذا كان نفس الاتجاه يضيف +10s تراكمياً، وإذا عكس الاتجاه يبدأ من جديد
     if ((stepSeconds > 0 && _cumulativeSeekSeconds >= 0) ||
         (stepSeconds < 0 && _cumulativeSeekSeconds <= 0)) {
       _cumulativeSeekSeconds += stepSeconds;
@@ -141,13 +138,12 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
             ? duration
             : target);
 
-    // تمرير سريع فوري
     await widget.player.seek(clamped);
 
     final isForward = _cumulativeSeekSeconds > 0;
     final label = isForward
-        ? '+${_cumulativeSeekSeconds}s  >>'
-        : '<<  ${_cumulativeSeekSeconds}s';
+        ? '+${_cumulativeSeekSeconds}s'
+        : '${_cumulativeSeekSeconds}s';
     _showHud(
       label,
       isForward ? Icons.fast_forward_rounded : Icons.fast_rewind_rounded,
@@ -174,7 +170,6 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTapUp: (details) async {
-        // إذا كان المستخدم في سلسلة تقديم/ترجيع سريع (+10 -> +20 -> +30)، أي نقرة إضافية تزيد 10 ثوانٍ فوراً
         if (!widget.isScreenLocked && _cumulativeSeekSeconds != 0) {
           final dx = details.localPosition.dx;
           if (_cumulativeSeekSeconds > 0 && dx > width * 0.5) {
@@ -199,10 +194,8 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
       onLongPressMoveUpdate: (details) {
         if (!_isHoldingSpeed || widget.isScreenLocked) return;
         final deltaX = details.localPosition.dx - _holdStartX;
-        // كل 42 بكسل سحب لليمين يرفع درجة السرعة (2.0 -> 2.2 -> 2.5 -> 3.0)
         final stepOffset = (deltaX / 42).round();
-        final nextIndex =
-            stepOffset.clamp(0, _holdSpeedLevels.length - 1);
+        final nextIndex = stepOffset.clamp(0, _holdSpeedLevels.length - 1);
         if (nextIndex != _holdSpeedIndex) {
           setState(() => _holdSpeedIndex = nextIndex);
           widget.onHoldSpeedChanged(_holdSpeedLevels[nextIndex]);
@@ -220,7 +213,6 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
         if (widget.isScreenLocked) return;
         final dx = details.localPosition.dx;
 
-        // تقسيم الشاشة إلى 3 مناطق: يسار (-10s) | منتصف (إيقاف/تشغيل) | يمين (+10s)
         if (dx < width * 0.34) {
           await _applyStepSeek(-10);
         } else if (dx > width * 0.66) {
@@ -230,7 +222,7 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
           widget.onTogglePlayPause();
           final willPlay = !widget.player.state.playing;
           _showHud(
-            willPlay ? 'تشغيل' : 'إيقاف مؤقت',
+            willPlay ? 'Play' : 'Pause',
             willPlay ? Icons.play_arrow_rounded : Icons.pause_rounded,
           );
           _hideHudDelayed(ms: 500);
@@ -341,10 +333,10 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
       child: Stack(
         children: [
           widget.child,
-          // شريط السرعة المدرّج عند الضغط المستمر والتمرير (2.0x | 2.2x | 2.5x | 3.0x)
+          // أفاعي السرعة الصغيرة الشفافة المتحركة في مكانها (2.0x | 2.2x | 2.5x | 3.0x)
           if (_isHoldingSpeed)
             Positioned(
-              top: 32,
+              top: 22,
               left: 0,
               right: 0,
               child: Center(
@@ -352,47 +344,43 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.85),
-                    borderRadius: BorderRadius.circular(24),
-                    border: Border.all(color: accent, width: 1.4),
-                    boxShadow: [
-                      BoxShadow(
-                        color: accent.withValues(alpha: 0.3),
-                        blurRadius: 12,
-                      ),
-                    ],
+                    color: Colors.black.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: accent.withValues(alpha: 0.45),
+                      width: 1.0,
+                    ),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.fast_forward_rounded, color: accent, size: 18),
-                      const SizedBox(width: 6),
-                      ...List.generate(_holdSpeedLevels.length, (i) {
-                        final lvl = _holdSpeedLevels[i];
-                        final active = i == _holdSpeedIndex;
-                        return AnimatedContainer(
-                          duration: const Duration(milliseconds: 120),
-                          margin: const EdgeInsets.symmetric(horizontal: 2),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 9, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: active ? accent : Colors.transparent,
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: Text(
-                            '${lvl}x',
-                            style: TextStyle(
-                              color: active ? Colors.black : Colors.white70,
-                              fontWeight: FontWeight.w900,
-                              fontSize: 12,
+                    children: List.generate(_holdSpeedLevels.length, (i) {
+                      final lvl = _holdSpeedLevels[i];
+                      final active = i == _holdSpeedIndex;
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            KawlaniMiniSpeedSnake(
+                              speedMultiplier: lvl,
+                              isActive: active,
                             ),
-                          ),
-                        );
-                      }),
-                      const SizedBox(width: 6),
-                      const Icon(Icons.swipe_right_rounded,
-                          color: Colors.white54, size: 15),
-                    ],
+                            Text(
+                              '${lvl}x',
+                              style: TextStyle(
+                                color: active
+                                    ? accent
+                                    : Colors.white.withValues(alpha: 0.55),
+                                fontWeight: active
+                                    ? FontWeight.w900
+                                    : FontWeight.w600,
+                                fontSize: 10,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
                   ),
                 ),
               ),

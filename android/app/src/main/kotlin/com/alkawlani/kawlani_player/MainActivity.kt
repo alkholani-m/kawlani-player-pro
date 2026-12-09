@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import android.util.Rational
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -15,6 +16,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.FileOutputStream
 import kotlin.math.roundToInt
 
 class MainActivity : FlutterActivity() {
@@ -23,9 +25,12 @@ class MainActivity : FlutterActivity() {
     private val shareChannelName = "com.alkawlani.kawlani_player/share"
     private val updaterChannelName = "com.alkawlani.kawlani_player/updater"
     private val volumeChannelName = "com.alkawlani.kawlani_player/system_volume"
+    private val externalMediaChannelName = "com.alkawlani.kawlani_player/external_media"
 
     private var methodChannel: MethodChannel? = null
     private var volumeChannel: MethodChannel? = null
+    private var externalMediaChannel: MethodChannel? = null
+    private var pendingExternalMedia: Map<String, Any>? = null
 
     private val systemVolumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -59,9 +64,95 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {}
     }
 
+    private fun extractIncomingIntentMedia(intent: Intent?): Map<String, Any>? {
+        if (intent?.action != Intent.ACTION_VIEW) return null
+        val uri: Uri = intent.data ?: return null
+        val mimeType = intent.type ?: contentResolver.getType(uri) ?: ""
+        val isAudio = mimeType.startsWith("audio/")
+
+        if (uri.scheme == "file") {
+            val path = uri.path ?: return null
+            val file = File(path)
+            if (!file.exists()) return null
+            return mapOf(
+                "path" to file.absolutePath,
+                "title" to file.name,
+                "isAudio" to (isAudio || isAudioExtension(file.name))
+            )
+        }
+
+        if (uri.scheme == "content") {
+            return try {
+                var displayName = "External Media"
+                contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (cursor.moveToFirst() && nameIndex >= 0) {
+                        displayName = cursor.getString(nameIndex) ?: displayName
+                    }
+                }
+                val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                val cacheDir = File(cacheDir, "external_open").apply { mkdirs() }
+                // تنظيف الملفات المؤقتة القديمة
+                cacheDir.listFiles()?.forEach { old ->
+                    if (System.currentTimeMillis() - old.lastModified() > 24 * 60 * 60 * 1000L) {
+                        old.delete()
+                    }
+                }
+                val outFile = File(cacheDir, "${System.currentTimeMillis()}_$safeName")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                if (outFile.exists() && outFile.length() > 0) {
+                    mapOf(
+                        "path" to outFile.absolutePath,
+                        "title" to displayName,
+                        "isAudio" to (isAudio || isAudioExtension(displayName))
+                    )
+                } else null
+            } catch (_: Exception) {
+                null
+            }
+        }
+        return null
+    }
+
+    private fun isAudioExtension(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower.endsWith(".mp3") || lower.endsWith(".m4a") ||
+            lower.endsWith(".wav") || lower.endsWith(".aac") ||
+            lower.endsWith(".ogg") || lower.endsWith(".flac") ||
+            lower.endsWith(".opus")
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val media = extractIncomingIntentMedia(intent)
+        if (media != null) {
+            pendingExternalMedia = media
+            externalMediaChannel?.invokeMethod("onExternalMediaOpened", media)
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         registerVolumeReceiver()
+
+        pendingExternalMedia = extractIncomingIntentMedia(intent)
+
+        externalMediaChannel =
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, externalMediaChannelName)
+        externalMediaChannel?.setMethodCallHandler { call, result ->
+            if (call.method == "getInitialExternalMedia") {
+                val data = pendingExternalMedia
+                pendingExternalMedia = null
+                result.success(data)
+            } else {
+                result.notImplemented()
+            }
+        }
 
         volumeChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, volumeChannelName)
         volumeChannel?.setMethodCallHandler { call, result ->
