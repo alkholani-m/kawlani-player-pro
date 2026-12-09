@@ -54,6 +54,7 @@ class PlayerScreen extends StatefulWidget {
   final bool startInBackgroundAudio;
   final int initialWidth;
   final int initialHeight;
+  final Uint8List? initialThumbnail;
 
   const PlayerScreen({
     super.key,
@@ -65,6 +66,7 @@ class PlayerScreen extends StatefulWidget {
     this.startInBackgroundAudio = false,
     this.initialWidth = 0,
     this.initialHeight = 0,
+    this.initialThumbnail,
   });
 
   @override
@@ -78,6 +80,8 @@ class _PlayerScreenState extends State<PlayerScreen>
       MethodChannel('com.alkawlani.kawlani_player/background_audio');
   static const _volumeChannel =
       MethodChannel('com.alkawlani.kawlani_player/system_volume');
+  static const _windowChannel =
+      MethodChannel('com.alkawlani.kawlani_player/window_mode');
 
   late final Player _player;
   late final VideoController _controller;
@@ -102,6 +106,9 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _isApplyingResume = false;
   int _loadGeneration = 0;
   Rect _lastTextureRect = Rect.zero;
+  Uint8List? _activePosterBytes;
+
+  final List<StreamSubscription> _subs = [];
 
   double _playbackSpeed = 1.0;
   double _volumeBoostPercent = 100.0;
@@ -133,6 +140,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _mediaProvider ??= Provider.of<MediaProvider>(context, listen: false);
     if (_mediaProvider != null && _currentId.isNotEmpty) {
       _mediaProvider!.markVideoAsSeen(_currentId);
+      _activePosterBytes ??= _mediaProvider!.thumbnailCache[_currentId];
     }
   }
 
@@ -141,16 +149,12 @@ class _PlayerScreenState extends State<PlayerScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
 
-    // الإبقاء على نفس SystemUiMode.edgeToEdge لمنع أي قفزة عمودية في ارتفاع الشاشة عند الفتح
-    SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness: Brightness.light,
-      systemNavigationBarColor: Colors.transparent,
-      systemNavigationBarIconBrightness: Brightness.light,
-    ));
+    // تفعيل ملء الشاشة الأصلي من Kotlin فوراً لمنع ظهور شريط الحالة في الوضع الأفقي
+    _windowChannel.invokeMethod('setImmersive', true);
     SystemChrome.setPreferredOrientations(DeviceOrientation.values);
 
     _backgroundAudioActive = widget.startInBackgroundAudio;
+    _activePosterBytes = widget.initialThumbnail;
 
     _bgAudioChannel.setMethodCallHandler(_handleNativeNotificationAction);
     _volumeChannel.setMethodCallHandler(_handleNativeVolumeEvent);
@@ -175,32 +179,21 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
 
     try {
-      _player = Player(
-        configuration: const PlayerConfiguration(
-          bufferSize: 64 * 1024 * 1024,
-        ),
-      );
+      // استلام المحرك الدافئ الجاهز مسبقاً (0ms initialization)
+      final warm = MediaProvider.acquireWarmVideoEngine();
+      _player = warm.player;
+      _controller = warm.controller;
 
-      _configureLightningEngine();
-
-      _controller = VideoController(
-        _player,
-        configuration: const VideoControllerConfiguration(
-          enableHardwareAcceleration: true,
-        ),
-      );
-
-      // مراقبة نسيج الهاردوير الفعلي (_controller.rect)؛ هذا هو المصدر الوحيد الذي يضمن اكتمال تحجيم الإطار دون أي تقلص أو تمدد
       _controller.rect.addListener(_onHardwareRectChanged);
 
-      _player.stream.duration.listen((dur) {
+      _subs.add(_player.stream.duration.listen((dur) {
         if (!mounted || _isDisposed) return;
         if (dur > Duration.zero && _pendingResumeMs > 1500) {
           _tryExecutePendingResume(_loadGeneration);
         }
-      });
+      }));
 
-      _player.stream.playing.listen((playing) {
+      _subs.add(_player.stream.playing.listen((playing) {
         if (_isDisposed) return;
         if (playing && _pendingResumeMs > 1500) {
           _tryExecutePendingResume(_loadGeneration);
@@ -208,23 +201,23 @@ class _PlayerScreenState extends State<PlayerScreen>
         if (_backgroundAudioActive) {
           _syncBackgroundNotification(isPlaying: playing);
         }
-      });
+      }));
 
-      _player.stream.position.listen((pos) {
+      _subs.add(_player.stream.position.listen((pos) {
         if (!mounted || _isDisposed) return;
         if (_pendingResumeMs > 1500 && pos > Duration.zero) {
           _tryExecutePendingResume(_loadGeneration);
         }
-      });
+      }));
 
-      _player.stream.error.listen((err) {
+      _subs.add(_player.stream.error.listen((err) {
         if (!mounted || _isDisposed) return;
         if (err.isNotEmpty) {
           setState(() => _playerError = 'PLAYER ENGINE ERROR:\n$err');
         }
-      });
+      }));
 
-      _player.stream.completed.listen((completed) {
+      _subs.add(_player.stream.completed.listen((completed) {
         if (!mounted || _isDisposed || !completed) return;
         if (_isLooping) {
           _player.seek(Duration.zero);
@@ -232,7 +225,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         } else if (_autoContinueNext && _hasNext) {
           _playAtIndex(_currentIndex + 1);
         }
-      });
+      }));
 
       _progressAutoSaveTimer =
           Timer.periodic(const Duration(seconds: 4), (_) {
@@ -249,7 +242,6 @@ class _PlayerScreenState extends State<PlayerScreen>
     _startHideTimer();
   }
 
-  /// لا نكشف سطح الفيديو إلا بعد استقرار أبعاد نسيج الهاردوير (Texture Rect) بالكامل
   void _onHardwareRectChanged() {
     if (_isDisposed || !mounted) return;
     final rect = _controller.rect.value;
@@ -259,8 +251,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       _lastTextureRect = rect;
       final gen = _loadGeneration;
       _rectStabilizeTimer?.cancel();
-      // انتظار إطارين بعد آخر تغيير في حجم نسيج الهاردوير لضمان اختفاء أي إطار مضغوط
-      _rectStabilizeTimer = Timer(const Duration(milliseconds: 140), () {
+      _rectStabilizeTimer = Timer(const Duration(milliseconds: 90), () {
         if (mounted &&
             !_isDisposed &&
             gen == _loadGeneration &&
@@ -290,7 +281,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     _isApplyingResume = true;
     try {
-      await Future<void>.delayed(const Duration(milliseconds: 120));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
       if (_isDisposed || generation != _loadGeneration) return;
 
       await _player.seek(Duration(milliseconds: targetMs));
@@ -301,24 +292,12 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
-  Future<void> _configureLightningEngine() async {
-    try {
-      final native = _player.platform as dynamic;
-      await native.setProperty('hr-seek', 'yes');
-      await native.setProperty('demuxer-max-bytes', '150MiB');
-      await native.setProperty('demuxer-readahead-secs', '30');
-      await native.setProperty('cache', 'yes');
-      await native.setProperty('video-sync', 'display-resample');
-      await native.setProperty('scale', 'bilinear');
-      await native.setProperty('keep-open', 'yes');
-      await native.setProperty('vd-lavc-fast', 'yes');
-    } catch (_) {}
-  }
-
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (_isDisposed || _isExiting) return;
-    if (state == AppLifecycleState.inactive ||
+    if (state == AppLifecycleState.resumed) {
+      _windowChannel.invokeMethod('setImmersive', true);
+    } else if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
       _saveProgress();
       if (!_backgroundAudioActive && _player.state.playing) {
@@ -448,6 +427,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       );
     }
 
+    await _windowChannel.invokeMethod('setImmersive', false);
     await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
 
     if (mounted) {
@@ -465,11 +445,30 @@ class _PlayerScreenState extends State<PlayerScreen>
       _lastTextureRect = Rect.zero;
       _isApplyingResume = false;
 
+      final item = _queue[_currentIndex];
+      final cachedPoster = _mediaProvider?.thumbnailCache[item.id] ??
+          (currentGen == 1 ? widget.initialThumbnail : null);
+
       if (mounted) {
-        setState(() => _isVideoSurfaceReady = false);
+        setState(() {
+          _isVideoSurfaceReady = false;
+          _activePosterBytes = cachedPoster;
+        });
       }
 
-      final item = _queue[_currentIndex];
+      if (cachedPoster == null && _mediaProvider != null) {
+        _mediaProvider!
+            .getThumbnailByIdOrEntity(videoId: item.id, entity: item.asset)
+            .then((bytes) {
+          if (mounted &&
+              !_isDisposed &&
+              currentGen == _loadGeneration &&
+              bytes != null) {
+            setState(() => _activePosterBytes = bytes);
+          }
+        });
+      }
+
       final resolved = await item.resolvePath(_mediaProvider);
       if (resolved == null ||
           resolved.isEmpty ||
@@ -485,8 +484,15 @@ class _PlayerScreenState extends State<PlayerScreen>
       for (final offset in [-1, 1, 2]) {
         final adjIdx = _currentIndex + offset;
         if (adjIdx >= 0 && adjIdx < _queue.length) {
+          final adj = _queue[adjIdx];
           // ignore: unawaited_futures
-          _queue[adjIdx].resolvePath(_mediaProvider);
+          adj.resolvePath(_mediaProvider);
+          if (_mediaProvider != null &&
+              !_mediaProvider!.thumbnailCache.containsKey(adj.id)) {
+            // ignore: unawaited_futures
+            _mediaProvider!
+                .getThumbnailByIdOrEntity(videoId: adj.id, entity: adj.asset);
+          }
         }
       }
 
@@ -517,7 +523,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         await _tryExecutePendingResume(currentGen);
       }
 
-      _revealSafetyTimer = Timer(const Duration(milliseconds: 950), () {
+      _revealSafetyTimer = Timer(const Duration(milliseconds: 650), () {
         if (mounted &&
             !_isDisposed &&
             currentGen == _loadGeneration &&
@@ -546,10 +552,12 @@ class _PlayerScreenState extends State<PlayerScreen>
     _isSwitchingTrack = true;
     try {
       _saveProgress();
+      final nextItem = _queue[index];
       setState(() {
         _currentIndex = index;
         _playerError = null;
         _isVideoSurfaceReady = false;
+        _activePosterBytes = _mediaProvider?.thumbnailCache[nextItem.id];
       });
       await _loadCurrentMedia();
     } finally {
@@ -677,6 +685,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         setState(() => _rotationMode = next);
         _showHudBanner('Orientation: ${_rotationLabel()}');
       }
+      await _windowChannel.invokeMethod('setImmersive', true);
     } catch (_) {}
   }
 
@@ -780,6 +789,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     _isDisposed = true;
     WidgetsBinding.instance.removeObserver(this);
     _controller.rect.removeListener(_onHardwareRectChanged);
+    for (final s in _subs) {
+      s.cancel();
+    }
+    _subs.clear();
     _hideTimer?.cancel();
     _hudTimer?.cancel();
     _revealSafetyTimer?.cancel();
@@ -1135,6 +1148,20 @@ class _PlayerScreenState extends State<PlayerScreen>
             child: Stack(
               fit: StackFit.expand,
               children: [
+                // 1. غلاف فوري بالصورة المصغرة (0ms) بدون أي شاشة سوداء أو دائرة تحميل
+                if (!_backgroundAudioActive &&
+                    !_isVideoSurfaceReady &&
+                    _activePosterBytes != null)
+                  Positioned.fill(
+                    child: Image.memory(
+                      _activePosterBytes!,
+                      fit: _currentBoxFit(),
+                      gaplessPlayback: true,
+                      filterQuality: FilterQuality.medium,
+                    ),
+                  ),
+
+                // 2. طبقة الفيديو الفعلية تظهر بنعومة فور جاهزية إطار الهاردوير
                 Positioned.fill(
                   child: _backgroundAudioActive
                       ? Center(
@@ -1149,7 +1176,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                         )
                       : AnimatedOpacity(
                           opacity: _isVideoSurfaceReady ? 1.0 : 0.0,
-                          duration: const Duration(milliseconds: 140),
+                          duration: const Duration(milliseconds: 90),
                           curve: Curves.easeOut,
                           child: SizedBox.expand(
                             child: Video(
@@ -1162,17 +1189,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                           ),
                         ),
                 ),
-                if (!_backgroundAudioActive &&
-                    !_isVideoSurfaceReady &&
-                    _playerError == null)
-                  Positioned.fill(
-                    child: Container(
-                      color: Colors.black,
-                      child: const Center(
-                        child: KawlaniSnakeLoader(size: 64),
-                      ),
-                    ),
-                  ),
+
                 if (_hudStatusMessage != null)
                   Center(
                     child: Container(

@@ -8,10 +8,15 @@ import android.content.IntentFilter
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Rational
+import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -26,11 +31,34 @@ class MainActivity : FlutterActivity() {
     private val updaterChannelName = "com.alkawlani.kawlani_player/updater"
     private val volumeChannelName = "com.alkawlani.kawlani_player/system_volume"
     private val externalMediaChannelName = "com.alkawlani.kawlani_player/external_media"
+    private val windowModeChannelName = "com.alkawlani.kawlani_player/window_mode"
 
     private var methodChannel: MethodChannel? = null
     private var volumeChannel: MethodChannel? = null
     private var externalMediaChannel: MethodChannel? = null
     private var pendingExternalMedia: Map<String, Any>? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+    }
+
+    private fun setNativeImmersive(enabled: Boolean) {
+        runOnUiThread {
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            if (enabled) {
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
 
     private val systemVolumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -92,7 +120,6 @@ class MainActivity : FlutterActivity() {
                 }
                 val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
                 val cacheDir = File(cacheDir, "external_open").apply { mkdirs() }
-                // تنظيف الملفات المؤقتة القديمة
                 cacheDir.listFiles()?.forEach { old ->
                     if (System.currentTimeMillis() - old.lastModified() > 24 * 60 * 60 * 1000L) {
                         old.delete()
@@ -141,6 +168,18 @@ class MainActivity : FlutterActivity() {
         registerVolumeReceiver()
 
         pendingExternalMedia = extractIncomingIntentMedia(intent)
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, windowModeChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "setImmersive" -> {
+                        val enabled = (call.arguments as? Boolean) ?: false
+                        setNativeImmersive(enabled)
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
 
         externalMediaChannel =
             MethodChannel(flutterEngine.dartExecutor.binaryMessenger, externalMediaChannelName)
@@ -339,12 +378,12 @@ class MainActivity : FlutterActivity() {
 
     private fun registerVolumeReceiver() {
         val filter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(systemVolumeReceiver, filter, Context.RECEIVER_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            registerReceiver(systemVolumeReceiver, filter)
-        }
+        ContextCompat.registerReceiver(
+            this,
+            systemVolumeReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
     }
 
     override fun onDestroy() {

@@ -413,6 +413,7 @@ class _HomeScreenState extends State<HomeScreen> {
             initialIndex: startIndex,
             initialWidth: target.width,
             initialHeight: target.height,
+            initialThumbnail: provider.thumbnailCache[target.id],
           ),
         ),
       );
@@ -1242,6 +1243,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             mediaId: last.id,
                             initialWidth: last.width,
                             initialHeight: last.height,
+                            initialThumbnail: provider.thumbnailCache[last.id],
                           ),
                         ),
                       );
@@ -1641,6 +1643,8 @@ class _HomeScreenState extends State<HomeScreen> {
                               initialHeight: item.height > 0
                                   ? item.height
                                   : (matchingEntity?.height ?? 0),
+                              initialThumbnail:
+                                  provider.thumbnailCache[item.id],
                             ),
                           ),
                         );

@@ -325,6 +325,7 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
             initialIndex: index,
             initialWidth: target.width,
             initialHeight: target.height,
+            initialThumbnail: provider.thumbnailCache[target.id],
           ),
         ),
       );

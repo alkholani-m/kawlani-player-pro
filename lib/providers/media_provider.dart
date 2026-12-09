@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:photo_manager/photo_manager.dart';
@@ -100,6 +101,44 @@ class MediaProvider extends ChangeNotifier {
 
   static Player? activeGlobalPlayer;
 
+  // محرك تشغيل دافئ ومستمر في الذاكرة لإلغاء تأخير التهيئة عند فتح الفيديو
+  static Player? _warmVideoPlayer;
+  static VideoController? _warmVideoController;
+
+  static ({Player player, VideoController controller}) acquireWarmVideoEngine() {
+    if (_warmVideoPlayer == null || _warmVideoController == null) {
+      final p = Player(
+        configuration: const PlayerConfiguration(
+          bufferSize: 64 * 1024 * 1024,
+        ),
+      );
+      _configureWarmEngineProperties(p);
+      final c = VideoController(
+        p,
+        configuration: const VideoControllerConfiguration(
+          enableHardwareAcceleration: true,
+        ),
+      );
+      _warmVideoPlayer = p;
+      _warmVideoController = c;
+    }
+    return (player: _warmVideoPlayer!, controller: _warmVideoController!);
+  }
+
+  static Future<void> _configureWarmEngineProperties(Player p) async {
+    try {
+      final native = p.platform as dynamic;
+      await native.setProperty('hr-seek', 'yes');
+      await native.setProperty('demuxer-max-bytes', '150MiB');
+      await native.setProperty('demuxer-readahead-secs', '30');
+      await native.setProperty('cache', 'yes');
+      await native.setProperty('video-sync', 'display-resample');
+      await native.setProperty('scale', 'bilinear');
+      await native.setProperty('keep-open', 'yes');
+      await native.setProperty('vd-lavc-fast', 'yes');
+    } catch (_) {}
+  }
+
   static Future<void> registerAndStopPreviousPlayer(Player nextPlayer) async {
     try {
       final prev = activeGlobalPlayer;
@@ -115,6 +154,10 @@ class MediaProvider extends ChangeNotifier {
 
   static Future<void> releasePlayer(Player player) async {
     try {
+      if (identical(player, _warmVideoPlayer)) {
+        await player.pause();
+        return;
+      }
       if (identical(activeGlobalPlayer, player)) {
         activeGlobalPlayer = null;
       }
@@ -197,6 +240,8 @@ class MediaProvider extends ChangeNotifier {
   }
 
   Future<void> init() async {
+    // تسخين محرك الفيديو في الخلفية منذ لحظة فتح التطبيق
+    acquireWarmVideoEngine();
     await _initDiskCache();
     await _loadSortPrefs();
     await _loadSeenVideos();
@@ -666,8 +711,8 @@ class MediaProvider extends ChangeNotifier {
       if (targetEntity == null) return null;
 
       final bytes = await targetEntity.thumbnailDataWithSize(
-        const ThumbnailSize(240, 140),
-        quality: 75,
+        const ThumbnailSize(360, 210),
+        quality: 82,
       );
       if (bytes != null && bytes.isNotEmpty) {
         if (thumbnailCache.length > 350) {
