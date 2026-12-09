@@ -213,7 +213,7 @@ void paintRealViperHead(
   canvas.restore();
 }
 
-/// 1. شريط التقدم بالأنبوب الزجاجي النحيف الذي ينمو بداخله طول الأفعى الفعلي
+/// 1. شريط التقدم بالأنبوب الزجاجي النحيف بتجاوب فوري فائق السرعة
 class KawlaniSnakeSeekBar extends StatefulWidget {
   final double progress; // 0.0 .. 1.0
   final ValueChanged<double> onSeekRatio;
@@ -234,6 +234,7 @@ class _KawlaniSnakeSeekBarState extends State<KawlaniSnakeSeekBar>
     with SingleTickerProviderStateMixin {
   late final AnimationController _ticker;
   double? _dragRatio;
+  DateTime _lastEngineSeek = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
   void initState() {
@@ -250,12 +251,29 @@ class _KawlaniSnakeSeekBarState extends State<KawlaniSnakeSeekBar>
     super.dispose();
   }
 
-  void _handleTouch(Offset localPos, double width) {
+  double _calcRatio(Offset localPos, double width) {
     const pad = 10.0;
     final usable = (width - pad * 2).clamp(1.0, width);
-    final ratio = ((localPos.dx - pad) / usable).clamp(0.0, 1.0);
+    return ((localPos.dx - pad) / usable).clamp(0.0, 1.0);
+  }
+
+  void _onDragUpdate(Offset localPos, double width) {
+    final ratio = _calcRatio(localPos, width);
     setState(() => _dragRatio = ratio);
-    widget.onSeekRatio(ratio);
+
+    final now = DateTime.now();
+    if (now.difference(_lastEngineSeek).inMilliseconds >= 90) {
+      _lastEngineSeek = now;
+      widget.onSeekRatio(ratio);
+    }
+  }
+
+  void _onDragEnd() {
+    final finalRatio = _dragRatio;
+    if (finalRatio != null) {
+      widget.onSeekRatio(finalRatio);
+    }
+    setState(() => _dragRatio = null);
   }
 
   @override
@@ -269,12 +287,14 @@ class _KawlaniSnakeSeekBarState extends State<KawlaniSnakeSeekBar>
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTapDown: (d) {
-            _handleTouch(d.localPosition, w);
+            final ratio = _calcRatio(d.localPosition, w);
+            widget.onSeekRatio(ratio);
             setState(() => _dragRatio = null);
           },
-          onHorizontalDragStart: (d) => _handleTouch(d.localPosition, w),
-          onHorizontalDragUpdate: (d) => _handleTouch(d.localPosition, w),
-          onHorizontalDragEnd: (_) => setState(() => _dragRatio = null),
+          onHorizontalDragStart: (d) => _onDragUpdate(d.localPosition, w),
+          onHorizontalDragUpdate: (d) => _onDragUpdate(d.localPosition, w),
+          onHorizontalDragEnd: (_) => _onDragEnd(),
+          onHorizontalDragCancel: _onDragEnd,
           child: SizedBox(
             height: 28,
             width: double.infinity,
@@ -509,7 +529,7 @@ class _KawlaniSnakeAudioDiscState extends State<KawlaniSnakeAudioDisc>
     super.initState();
     _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 12), // حركة هادئة ومريحة للعين
+      duration: const Duration(seconds: 12),
     );
     if (widget.isPlaying) _ctrl.repeat();
   }
