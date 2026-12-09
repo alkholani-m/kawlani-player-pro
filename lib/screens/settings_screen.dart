@@ -890,11 +890,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           child: ListTile(
             leading: Icon(Icons.memory_rounded, color: accent),
-            title: Text('Hardware Acceleration (HW+) & +30% Boost',
+            title: Text('Media3 ExoPlayer SurfaceView (HW+)',
                 style:
                     TextStyle(color: textColor, fontWeight: FontWeight.w600)),
             subtitle: Text(
-              'libmpv GPU decoding + up to +30% extra audio boost supported',
+              'Native Android hardware surface + LoudnessEnhancer +30% audio boost',
               style: TextStyle(color: subTextColor, fontSize: 12),
             ),
           ),

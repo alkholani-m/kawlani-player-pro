@@ -1071,3 +1071,92 @@ class _SnakeLoaderPainter extends CustomPainter {
     return oldDelegate.phase != phase || oldDelegate.accent != accent;
   }
 }
+/// 6. حاوية دائرية/مستديرة بإطار أفعواني متوهج للأزرار ورسائل الحالة (HUD)
+class KawlaniSnakeButtonVessel extends StatefulWidget {
+  final Widget child;
+  final double width;
+  final double height;
+  final double borderRadius;
+  final bool isAnimating;
+  final double borderWidth;
+  final Color backgroundColor;
+
+  const KawlaniSnakeButtonVessel({
+    super.key,
+    required this.child,
+    required this.width,
+    required this.height,
+    required this.borderRadius,
+    this.isAnimating = false,
+    this.borderWidth = 1.4,
+    this.backgroundColor = Colors.black54,
+  });
+
+  @override
+  State<KawlaniSnakeButtonVessel> createState() =>
+      _KawlaniSnakeButtonVesselState();
+}
+
+class _KawlaniSnakeButtonVesselState extends State<KawlaniSnakeButtonVessel>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 3),
+    );
+    if (widget.isAnimating) _ctrl.repeat();
+  }
+
+  @override
+  void didUpdateWidget(covariant KawlaniSnakeButtonVessel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isAnimating && !_ctrl.isAnimating) {
+      _ctrl.repeat();
+    } else if (!widget.isAnimating && _ctrl.isAnimating) {
+      _ctrl.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = AppThemeController.activeTheme.value.primaryColor;
+    return AnimatedBuilder(
+      animation: _ctrl,
+      builder: (context, _) {
+        return Container(
+          width: widget.width,
+          height: widget.height,
+          decoration: BoxDecoration(
+            color: widget.backgroundColor,
+            borderRadius: BorderRadius.circular(widget.borderRadius),
+            border: Border.all(
+              color: widget.isAnimating
+                  ? accent
+                  : accent.withValues(alpha: 0.42),
+              width: widget.borderWidth,
+            ),
+            boxShadow: widget.isAnimating
+                ? [
+                    BoxShadow(
+                      color: accent.withValues(alpha: 0.35),
+                      blurRadius: 10,
+                    ),
+                  ]
+                : null,
+          ),
+          child: widget.child,
+        );
+      },
+    );
+  }
+}

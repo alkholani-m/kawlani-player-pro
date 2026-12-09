@@ -2,6 +2,7 @@ package com.alkawlani.kawlani_player
 
 import android.content.Context
 import android.graphics.Color
+import android.view.SurfaceView
 import android.view.View
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
@@ -17,6 +18,11 @@ class KawlaniVideoPlatformView(context: Context) : PlatformView {
         setKeepContentOnPlayerReset(true)
         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
         player = KawlaniExoEngine.getOrCreatePlayer(context)
+        // إبقاء طبقة الفيديو خلف طبقة أزرار وأفاعي Flutter دائماً
+        (videoSurfaceView as? SurfaceView)?.apply {
+            setZOrderOnTop(false)
+            setZOrderMediaOverlay(false)
+        }
     }
 
     init {

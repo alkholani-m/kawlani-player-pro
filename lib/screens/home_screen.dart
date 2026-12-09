@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:photo_manager/photo_manager.dart';
+import 'package:photo_manager_image_provider/photo_manager_image_provider.dart';
 import 'package:provider/provider.dart';
 import '../core/services/app_update_service.dart';
 import '../main.dart';
@@ -130,13 +131,14 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Route<T> _smoothFadeRoute<T>(Widget page) {
+    if (page is PlayerScreen) {
+      const MethodChannel('com.alkawlani.kawlani_player/window_mode')
+          .invokeMethod('setImmersive', true);
+    }
     return PageRouteBuilder<T>(
       pageBuilder: (_, __, ___) => page,
-      transitionDuration: const Duration(milliseconds: 180),
-      reverseTransitionDuration: const Duration(milliseconds: 160),
-      transitionsBuilder: (_, animation, __, child) {
-        return FadeTransition(opacity: animation, child: child);
-      },
+      transitionDuration: Duration.zero,
+      reverseTransitionDuration: Duration.zero,
     );
   }
 
@@ -1320,10 +1322,11 @@ class _HomeScreenState extends State<HomeScreen> {
     double width = 118,
     double height = 68,
   }) {
-    final Uint8List? cachedBytes = provider.thumbnailCache[videoId];
-    if (cachedBytes == null && videoId.isNotEmpty) {
+    final Uint8List? cachedBytes =
+        entity == null ? provider.thumbnailCache[videoId] : null;
+    if (entity == null && cachedBytes == null && videoId.isNotEmpty) {
       // ignore: unawaited_futures
-      provider.getThumbnailByIdOrEntity(videoId: videoId, entity: entity);
+      provider.getThumbnailByIdOrEntity(videoId: videoId, entity: null);
     }
 
     return ClipRRect(
@@ -1335,7 +1338,21 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (cachedBytes != null)
+            if (entity != null)
+              Image(
+                image: AssetEntityImageProvider(
+                  entity,
+                  isOriginal: false,
+                  thumbnailSize: const ThumbnailSize(320, 190),
+                ),
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+                errorBuilder: (_, __, ___) => Center(
+                  child: Icon(Icons.play_circle_fill_rounded,
+                      color: accent, size: 32),
+                ),
+              )
+            else if (cachedBytes != null)
               Image.memory(
                 cachedBytes,
                 fit: BoxFit.cover,
@@ -1506,6 +1523,7 @@ class _HomeScreenState extends State<HomeScreen> {
         onRefresh: provider.loadMedia,
         child: ListView(
           controller: _foldersScrollController,
+          cacheExtent: 600,
           padding: const EdgeInsets.fromLTRB(16, 16, 26, 16),
           children: [
             if (provider.searchQuery.trim().isEmpty)
@@ -1533,63 +1551,65 @@ class _HomeScreenState extends State<HomeScreen> {
                 separatorBuilder: (_, __) => const SizedBox(height: 10),
                 itemBuilder: (context, index) {
                   final video = matchingVideos[index];
-                  return InkWell(
-                    onTap: () =>
-                        _openVideosList(context, provider, matchingVideos, index),
-                    onLongPress: () => _showVideoActionsSheet(
-                        context, provider, matchingVideos, index),
-                    borderRadius: BorderRadius.circular(12),
-                    child: Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: cardColor,
-                        borderRadius: BorderRadius.circular(12),
-                        border:
-                            Border.all(color: accent.withValues(alpha: 0.16)),
-                      ),
-                      child: Row(
-                        children: [
-                          _buildVideoThumbnailBox(
-                            provider: provider,
-                            videoId: video.id,
-                            durationText: _formatDuration(video.duration),
-                            progress: 0.0,
-                            accent: accent,
-                            entity: video,
-                            width: 108,
-                            height: 62,
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  video.title ?? 'Untitled Video',
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: textColor,
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 13,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  '${video.width}x${video.height}',
-                                  style: TextStyle(
-                                      color: subTextColor, fontSize: 11),
-                                ),
-                              ],
+                  return RepaintBoundary(
+                    child: InkWell(
+                      onTap: () =>
+                          _openVideosList(context, provider, matchingVideos, index),
+                      onLongPress: () => _showVideoActionsSheet(
+                          context, provider, matchingVideos, index),
+                      borderRadius: BorderRadius.circular(12),
+                      child: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: cardColor,
+                          borderRadius: BorderRadius.circular(12),
+                          border:
+                              Border.all(color: accent.withValues(alpha: 0.16)),
+                        ),
+                        child: Row(
+                          children: [
+                            _buildVideoThumbnailBox(
+                              provider: provider,
+                              videoId: video.id,
+                              durationText: _formatDuration(video.duration),
+                              progress: 0.0,
+                              accent: accent,
+                              entity: video,
+                              width: 108,
+                              height: 62,
                             ),
-                          ),
-                          IconButton(
-                            icon: Icon(Icons.more_vert_rounded,
-                                color: subTextColor),
-                            onPressed: () => _showVideoActionsSheet(
-                                context, provider, matchingVideos, index),
-                          ),
-                        ],
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    video.title ?? 'Untitled Video',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: textColor,
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    '${video.width}x${video.height}',
+                                    style: TextStyle(
+                                        color: subTextColor, fontSize: 11),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              icon: Icon(Icons.more_vert_rounded,
+                                  color: subTextColor),
+                              onPressed: () => _showVideoActionsSheet(
+                                  context, provider, matchingVideos, index),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   );
@@ -1911,6 +1931,7 @@ class _HomeScreenState extends State<HomeScreen> {
         },
         child: ListView.builder(
           controller: _videosScrollController,
+          cacheExtent: 650,
           itemExtent: 86.0,
           padding: const EdgeInsets.fromLTRB(12, 14, 28, 20),
           itemCount: videos.length + (provider.hasMoreVideos ? 1 : 0),
@@ -1931,162 +1952,164 @@ class _HomeScreenState extends State<HomeScreen> {
             final progress =
                 savedMatch.isNotEmpty ? savedMatch.first.progress : 0.0;
 
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SizedBox(
-                  width: 24,
-                  child: Column(
-                    children: [
-                      Expanded(
-                        child: Container(
-                          width: 2,
-                          color: isFirst
-                              ? Colors.transparent
-                              : accent.withValues(alpha: 0.32),
-                        ),
-                      ),
-                      Container(
-                        width: isSelected || progress > 0 ? 11 : 8,
-                        height: isSelected || progress > 0 ? 11 : 8,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: isSelected || progress > 0
-                              ? accent
-                              : isNew
-                                  ? Colors.redAccent
-                                  : accent.withValues(alpha: 0.55),
-                          boxShadow: (isSelected || progress > 0)
-                              ? [
-                                  BoxShadow(
-                                    color: accent.withValues(alpha: 0.5),
-                                    blurRadius: 6,
-                                  ),
-                                ]
-                              : null,
-                        ),
-                      ),
-                      Expanded(
-                        child: Container(
-                          width: 2,
-                          color: isLast
-                              ? Colors.transparent
-                              : accent.withValues(alpha: 0.32),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: InkWell(
-                    onTap: () {
-                      if (_isSelectionMode) {
-                        _toggleVideoSelection(video.id);
-                      } else {
-                        _openVideosList(context, provider, videos, index);
-                      }
-                    },
-                    onLongPress: () {
-                      if (!_isSelectionMode) {
-                        _showVideoActionsSheet(
-                            context, provider, videos, index);
-                      } else {
-                        _toggleVideoSelection(video.id);
-                      }
-                    },
-                    borderRadius: BorderRadius.circular(12),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          vertical: 8, horizontal: 6),
-                      decoration: BoxDecoration(
-                        color: isSelected
-                            ? accent.withValues(alpha: 0.14)
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border(
-                          bottom: BorderSide(
-                            color: textColor.withValues(alpha: 0.07),
-                            width: 0.8,
+            return RepaintBoundary(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
+                    width: 24,
+                    child: Column(
+                      children: [
+                        Expanded(
+                          child: Container(
+                            width: 2,
+                            color: isFirst
+                                ? Colors.transparent
+                                : accent.withValues(alpha: 0.32),
                           ),
                         ),
-                      ),
-                      child: Row(
-                        children: [
-                          if (_isSelectionMode)
-                            Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: Icon(
-                                isSelected
-                                    ? Icons.check_circle_rounded
-                                    : Icons.radio_button_unchecked_rounded,
-                                color: isSelected ? accent : subTextColor,
+                        Container(
+                          width: isSelected || progress > 0 ? 11 : 8,
+                          height: isSelected || progress > 0 ? 11 : 8,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: isSelected || progress > 0
+                                ? accent
+                                : isNew
+                                    ? Colors.redAccent
+                                    : accent.withValues(alpha: 0.55),
+                            boxShadow: (isSelected || progress > 0)
+                                ? [
+                                    BoxShadow(
+                                      color: accent.withValues(alpha: 0.5),
+                                      blurRadius: 6,
+                                    ),
+                                  ]
+                                : null,
+                          ),
+                        ),
+                        Expanded(
+                          child: Container(
+                            width: 2,
+                            color: isLast
+                                ? Colors.transparent
+                                : accent.withValues(alpha: 0.32),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: InkWell(
+                      onTap: () {
+                        if (_isSelectionMode) {
+                          _toggleVideoSelection(video.id);
+                        } else {
+                          _openVideosList(context, provider, videos, index);
+                        }
+                      },
+                      onLongPress: () {
+                        if (!_isSelectionMode) {
+                          _showVideoActionsSheet(
+                              context, provider, videos, index);
+                        } else {
+                          _toggleVideoSelection(video.id);
+                        }
+                      },
+                      borderRadius: BorderRadius.circular(12),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            vertical: 8, horizontal: 6),
+                        decoration: BoxDecoration(
+                          color: isSelected
+                              ? accent.withValues(alpha: 0.14)
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border(
+                            bottom: BorderSide(
+                              color: textColor.withValues(alpha: 0.07),
+                              width: 0.8,
+                            ),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            if (_isSelectionMode)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: Icon(
+                                  isSelected
+                                      ? Icons.check_circle_rounded
+                                      : Icons.radio_button_unchecked_rounded,
+                                  color: isSelected ? accent : subTextColor,
+                                ),
+                              ),
+                            _buildVideoThumbnailBox(
+                              provider: provider,
+                              videoId: video.id,
+                              durationText: _formatDuration(video.duration),
+                              progress: progress,
+                              accent: accent,
+                              isNew: isNew,
+                              entity: video,
+                              width: 118,
+                              height: 68,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    video.title ?? 'Untitled Video',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: textColor,
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 13.5,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 5),
+                                  Row(
+                                    children: [
+                                      Text(
+                                        '${video.width}x${video.height}',
+                                        style: TextStyle(
+                                            color: subTextColor, fontSize: 11),
+                                      ),
+                                      if (progress > 0) ...[
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          '• ${(progress * 100).round()}%',
+                                          style: TextStyle(
+                                            color: accent,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ],
                               ),
                             ),
-                          _buildVideoThumbnailBox(
-                            provider: provider,
-                            videoId: video.id,
-                            durationText: _formatDuration(video.duration),
-                            progress: progress,
-                            accent: accent,
-                            isNew: isNew,
-                            entity: video,
-                            width: 118,
-                            height: 68,
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Text(
-                                  video.title ?? 'Untitled Video',
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: textColor,
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 13.5,
-                                  ),
-                                ),
-                                const SizedBox(height: 5),
-                                Row(
-                                  children: [
-                                    Text(
-                                      '${video.width}x${video.height}',
-                                      style: TextStyle(
-                                          color: subTextColor, fontSize: 11),
-                                    ),
-                                    if (progress > 0) ...[
-                                      const SizedBox(width: 8),
-                                      Text(
-                                        '• ${(progress * 100).round()}%',
-                                        style: TextStyle(
-                                          color: accent,
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (!_isSelectionMode)
-                            IconButton(
-                              icon: Icon(Icons.more_vert_rounded,
-                                  color: subTextColor, size: 20),
-                              onPressed: () => _showVideoActionsSheet(
-                                  context, provider, videos, index),
-                            ),
-                        ],
+                            if (!_isSelectionMode)
+                              IconButton(
+                                icon: Icon(Icons.more_vert_rounded,
+                                    color: subTextColor, size: 20),
+                                onPressed: () => _showVideoActionsSheet(
+                                    context, provider, videos, index),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             );
           },
         ),
@@ -2105,36 +2128,39 @@ class _HomeScreenState extends State<HomeScreen> {
       totalItems: audios.length,
       child: ListView.separated(
         controller: _musicScrollController,
+        cacheExtent: 600,
         padding: const EdgeInsets.fromLTRB(16, 16, 28, 16),
         itemCount: audios.length,
         separatorBuilder: (_, __) => const SizedBox(height: 10),
         itemBuilder: (context, index) {
           final audio = audios[index];
-          return ListTile(
-            onTap: () => _openAudiosList(context, provider, audios, index),
-            tileColor: cardColor,
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            leading: Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: accent.withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(10),
+          return RepaintBoundary(
+            child: ListTile(
+              onTap: () => _openAudiosList(context, provider, audios, index),
+              tileColor: cardColor,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+              leading: Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(Icons.music_note_rounded, color: accent),
               ),
-              child: Icon(Icons.music_note_rounded, color: accent),
+              title: Text(
+                audio.title ?? 'Audio Track',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: textColor, fontSize: 14),
+              ),
+              subtitle: Text(
+                _formatDuration(audio.duration),
+                style: TextStyle(color: subTextColor, fontSize: 12),
+              ),
+              trailing: Icon(Icons.play_arrow_rounded, color: accent),
             ),
-            title: Text(
-              audio.title ?? 'Audio Track',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: textColor, fontSize: 14),
-            ),
-            subtitle: Text(
-              _formatDuration(audio.duration),
-              style: TextStyle(color: subTextColor, fontSize: 12),
-            ),
-            trailing: Icon(Icons.play_arrow_rounded, color: accent),
           );
         },
       ),

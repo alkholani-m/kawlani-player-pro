@@ -241,7 +241,7 @@ class MediaProvider extends ChangeNotifier {
 
   Future<void> init() async {
     // تسخين محرك الفيديو في الخلفية منذ لحظة فتح التطبيق
-    acquireWarmVideoEngine();
+   
     await _initDiskCache();
     await _loadSortPrefs();
     await _loadSeenVideos();

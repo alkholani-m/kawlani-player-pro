@@ -14,6 +14,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
@@ -37,12 +38,17 @@ object KawlaniExoEngine {
             .setBufferDurationsMs(
                 15_000, // minBufferMs
                 50_000, // maxBufferMs
-                500,    // bufferForPlaybackMs (بدء فوري خلال نصف ثانية من البيانات)
-                1_500   // bufferForPlaybackAfterRebufferMs
+                350,    // bufferForPlaybackMs (استجابة شبه فورية عند البدء)
+                1_200   // bufferForPlaybackAfterRebufferMs
             )
             .build()
 
-        val player = ExoPlayer.Builder(context.applicationContext)
+        // تفعيل التبديل التلقائي بين فك التشفير بالعتاد (HW) والبرمجيات (SW) عند وجود صيغ نادرة
+        val renderersFactory = DefaultRenderersFactory(context.applicationContext)
+            .setEnableDecoderFallback(true)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+
+        val player = ExoPlayer.Builder(context.applicationContext, renderersFactory)
             .setLoadControl(loadControl)
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
@@ -121,7 +127,6 @@ object KawlaniExoEngine {
         } else {
             player.volume = 1.0f
             val extra = ((percent - 100.0).coerceIn(0.0, 30.0))
-            // تحويل الزيادة إلى millibels (حتى +1500 mB لنقاء بدون تشويه)
             val gainMb = (extra * 50.0).toInt()
             try {
                 loudnessEnhancer?.enabled = true

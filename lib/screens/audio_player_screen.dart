@@ -187,6 +187,10 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
         ) ??
         0;
 
+try {
+      await const MethodChannel('com.alkawlani.kawlani_player/exo_player')
+          .invokeMethod('pause');
+    } catch (_) {}
     await MediaProvider.registerAndStopPreviousPlayer(_player);
     await _player.open(Media(_activePath));
     await _player.setRate(_playbackSpeed);
