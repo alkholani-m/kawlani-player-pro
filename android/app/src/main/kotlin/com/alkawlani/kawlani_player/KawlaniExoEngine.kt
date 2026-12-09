@@ -1,0 +1,224 @@
+package com.alkawlani.kawlani_player
+
+import android.content.Context
+import android.media.audiofx.LoudnessEnhancer
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+
+@OptIn(UnstableApi::class)
+object KawlaniExoEngine {
+    private var exoPlayer: ExoPlayer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var eventChannel: MethodChannel? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var progressRunnable: Runnable? = null
+
+    fun attachChannel(channel: MethodChannel) {
+        eventChannel = channel
+    }
+
+    fun getOrCreatePlayer(context: Context): ExoPlayer {
+        exoPlayer?.let { return it }
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000, // minBufferMs
+                50_000, // maxBufferMs
+                500,    // bufferForPlaybackMs (بدء فوري خلال نصف ثانية من البيانات)
+                1_500   // bufferForPlaybackAfterRebufferMs
+            )
+            .build()
+
+        val player = ExoPlayer.Builder(context.applicationContext)
+            .setLoadControl(loadControl)
+            .setSeekBackIncrementMs(10_000)
+            .setSeekForwardIncrementMs(10_000)
+            .build().apply {
+                videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+                playWhenReady = true
+            }
+
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                emitState()
+                if (playbackState == Player.STATE_ENDED) {
+                    eventChannel?.invokeMethod("onExoCompleted", null)
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                emitState()
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    eventChannel?.invokeMethod(
+                        "onExoVideoSize",
+                        mapOf(
+                            "width" to videoSize.width,
+                            "height" to videoSize.height
+                        )
+                    )
+                }
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                eventChannel?.invokeMethod(
+                    "onExoIndexChanged",
+                    player.currentMediaItemIndex
+                )
+                emitState()
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                eventChannel?.invokeMethod(
+                    "onExoError",
+                    error.message ?: "ExoPlayer playback error"
+                )
+            }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                setupLoudnessEnhancer(audioSessionId)
+            }
+        })
+
+        exoPlayer = player
+        startProgressTicker()
+        return player
+    }
+
+    private fun setupLoudnessEnhancer(sessionId: Int) {
+        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId <= 0) return
+        try {
+            loudnessEnhancer?.release()
+            loudnessEnhancer = LoudnessEnhancer(sessionId).apply {
+                enabled = true
+                setTargetGain(0)
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun setVolumeBoost(percent: Double) {
+        val player = exoPlayer ?: return
+        if (percent <= 100.0) {
+            player.volume = (percent / 100.0).toFloat().coerceIn(0f, 1f)
+            try {
+                loudnessEnhancer?.setTargetGain(0)
+            } catch (_: Exception) {}
+        } else {
+            player.volume = 1.0f
+            val extra = ((percent - 100.0).coerceIn(0.0, 30.0))
+            // تحويل الزيادة إلى millibels (حتى +1500 mB لنقاء بدون تشويه)
+            val gainMb = (extra * 50.0).toInt()
+            try {
+                loudnessEnhancer?.enabled = true
+                loudnessEnhancer?.setTargetGain(gainMb)
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun setPlaylistAndPlay(
+        context: Context,
+        paths: List<String>,
+        startIndex: Int,
+        resumeMs: Long
+    ) {
+        val player = getOrCreatePlayer(context)
+        val items = paths.map { p ->
+            val uri = if (p.startsWith("content://") || p.startsWith("http")) {
+                Uri.parse(p)
+            } else {
+                Uri.fromFile(File(p))
+            }
+            MediaItem.fromUri(uri)
+        }
+        val safeIdx = startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+        player.setMediaItems(items, safeIdx, if (resumeMs > 1500L) resumeMs else C.TIME_UNSET)
+        player.prepare()
+        player.playWhenReady = true
+    }
+
+    fun seekToIndex(index: Int, resumeMs: Long = 0L) {
+        val player = exoPlayer ?: return
+        if (index in 0 until player.mediaItemCount) {
+            player.seekTo(index, if (resumeMs > 1500L) resumeMs else 0L)
+            player.playWhenReady = true
+        }
+    }
+
+    fun play() {
+        exoPlayer?.play()
+    }
+
+    fun pause() {
+        exoPlayer?.pause()
+    }
+
+    fun seekTo(ms: Long) {
+        exoPlayer?.seekTo(ms.coerceAtLeast(0L))
+        emitState()
+    }
+
+    fun setSpeed(speed: Float) {
+        exoPlayer?.playbackParameters = PlaybackParameters(speed.coerceIn(0.25f, 4.0f))
+    }
+
+    fun setRepeatOne(loopOne: Boolean) {
+        exoPlayer?.repeatMode = if (loopOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
+
+    fun getCurrentPositionMs(): Long = exoPlayer?.currentPosition ?: 0L
+    fun getDurationMs(): Long = (exoPlayer?.duration ?: 0L).coerceAtLeast(0L)
+    fun isPlaying(): Boolean = exoPlayer?.isPlaying == true
+
+    private fun startProgressTicker() {
+        progressRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = object : Runnable {
+            override fun run() {
+                val p = exoPlayer
+                if (p != null && p.isPlaying) {
+                    emitState()
+                }
+                mainHandler.postDelayed(this, 200L)
+            }
+        }
+        progressRunnable = r
+        mainHandler.post(r)
+    }
+
+    private fun emitState() {
+        val p = exoPlayer ?: return
+        eventChannel?.invokeMethod(
+            "onExoState",
+            mapOf(
+                "positionMs" to p.currentPosition.coerceAtLeast(0L),
+                "durationMs" to p.duration.coerceAtLeast(0L),
+                "isPlaying" to p.isPlaying,
+                "index" to p.currentMediaItemIndex
+            )
+        )
+    }
+
+    fun release() {
+        progressRunnable?.let { mainHandler.removeCallbacks(it) }
+        try {
+            loudnessEnhancer?.release()
+        } catch (_: Exception) {}
+        loudnessEnhancer = null
+        exoPlayer?.release()
+        exoPlayer = null
+    }
+}

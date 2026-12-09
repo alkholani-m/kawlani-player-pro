@@ -1,0 +1,46 @@
+package com.alkawlani.kawlani_player
+
+import android.content.Context
+import android.graphics.Color
+import android.view.View
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import io.flutter.plugin.platform.PlatformView
+
+@OptIn(UnstableApi::class)
+class KawlaniVideoPlatformView(context: Context) : PlatformView {
+    private val playerView: PlayerView = PlayerView(context).apply {
+        useController = false
+        setShutterBackgroundColor(Color.BLACK)
+        setKeepContentOnPlayerReset(true)
+        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+        player = KawlaniExoEngine.getOrCreatePlayer(context)
+    }
+
+    init {
+        activeView = this
+    }
+
+    fun setFitMode(mode: String) {
+        playerView.resizeMode = when (mode) {
+            "cover" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            "fill" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+    }
+
+    override fun getView(): View = playerView
+
+    override fun dispose() {
+        if (activeView === this) {
+            activeView = null
+        }
+        playerView.player = null
+    }
+
+    companion object {
+        var activeView: KawlaniVideoPlatformView? = null
+    }
+}

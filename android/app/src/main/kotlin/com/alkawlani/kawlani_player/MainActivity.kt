@@ -32,10 +32,12 @@ class MainActivity : FlutterActivity() {
     private val volumeChannelName = "com.alkawlani.kawlani_player/system_volume"
     private val externalMediaChannelName = "com.alkawlani.kawlani_player/external_media"
     private val windowModeChannelName = "com.alkawlani.kawlani_player/window_mode"
+    private val exoChannelName = "com.alkawlani.kawlani_player/exo_player"
 
     private var methodChannel: MethodChannel? = null
     private var volumeChannel: MethodChannel? = null
     private var externalMediaChannel: MethodChannel? = null
+    private var exoChannel: MethodChannel? = null
     private var pendingExternalMedia: Map<String, Any>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -166,6 +168,84 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         registerVolumeReceiver()
+
+        // تسجيل SurfaceView الأصلي لـ ExoPlayer داخل Flutter
+        flutterEngine
+            .platformViewsController
+            .registry
+            .registerViewFactory("kawlani_exo_surface", KawlaniVideoViewFactory())
+
+        // تسخين محرك ExoPlayer مسبقاً لفتح الفيديو في جزء من المللي ثانية
+        KawlaniExoEngine.getOrCreatePlayer(this)
+
+        exoChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, exoChannelName)
+        KawlaniExoEngine.attachChannel(exoChannel!!)
+        exoChannel?.setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "setPlaylistAndPlay" -> {
+                        val args = call.arguments as Map<*, *>
+                        val rawPaths = (args["paths"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                        val startIndex = (args["startIndex"] as? Number)?.toInt() ?: 0
+                        val resumeMs = (args["resumeMs"] as? Number)?.toLong() ?: 0L
+                        KawlaniExoEngine.setPlaylistAndPlay(this, rawPaths, startIndex, resumeMs)
+                        result.success(true)
+                    }
+                    "seekToIndex" -> {
+                        val args = call.arguments as Map<*, *>
+                        val index = (args["index"] as? Number)?.toInt() ?: 0
+                        val resumeMs = (args["resumeMs"] as? Number)?.toLong() ?: 0L
+                        KawlaniExoEngine.seekToIndex(index, resumeMs)
+                        result.success(true)
+                    }
+                    "play" -> {
+                        KawlaniExoEngine.play()
+                        result.success(true)
+                    }
+                    "pause" -> {
+                        KawlaniExoEngine.pause()
+                        result.success(true)
+                    }
+                    "seekTo" -> {
+                        val ms = (call.arguments as? Number)?.toLong() ?: 0L
+                        KawlaniExoEngine.seekTo(ms)
+                        result.success(true)
+                    }
+                    "setSpeed" -> {
+                        val speed = (call.arguments as? Number)?.toFloat() ?: 1.0f
+                        KawlaniExoEngine.setSpeed(speed)
+                        result.success(true)
+                    }
+                    "setRepeatOne" -> {
+                        val loop = (call.arguments as? Boolean) ?: false
+                        KawlaniExoEngine.setRepeatOne(loop)
+                        result.success(true)
+                    }
+                    "setVolumeBoost" -> {
+                        val percent = (call.arguments as? Number)?.toDouble() ?: 100.0
+                        KawlaniExoEngine.setVolumeBoost(percent)
+                        result.success(true)
+                    }
+                    "setFitMode" -> {
+                        val mode = (call.arguments as? String) ?: "contain"
+                        KawlaniVideoPlatformView.activeView?.setFitMode(mode)
+                        result.success(true)
+                    }
+                    "getPositionMs" -> {
+                        result.success(KawlaniExoEngine.getCurrentPositionMs())
+                    }
+                    "getDurationMs" -> {
+                        result.success(KawlaniExoEngine.getDurationMs())
+                    }
+                    "isPlaying" -> {
+                        result.success(KawlaniExoEngine.isPlaying())
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) {
+                result.error("EXO_NATIVE_ERROR", e.message, null)
+            }
+        }
 
         pendingExternalMedia = extractIncomingIntentMedia(intent)
 
@@ -389,6 +469,7 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         try {
             KawlaniMediaService.onMediaCommand = null
+            KawlaniExoEngine.release()
             unregisterReceiver(systemVolumeReceiver)
         } catch (_: Exception) {}
         super.onDestroy()
