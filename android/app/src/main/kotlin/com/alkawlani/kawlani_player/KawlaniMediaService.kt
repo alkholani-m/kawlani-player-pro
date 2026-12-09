@@ -307,7 +307,7 @@ class KawlaniMediaService : Service() {
             .setColorized(true)
             .setOngoing(isPlaying)
             .setOnlyAlertOnce(true)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setStyle(mediaStyle)
             .addAction(
                 Notification.Action.Builder(
