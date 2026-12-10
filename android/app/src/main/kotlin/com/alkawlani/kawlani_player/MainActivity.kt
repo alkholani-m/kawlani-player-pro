@@ -347,13 +347,18 @@ class MainActivity : FlutterActivity() {
                         KawlaniVideoPlatformView.activeView?.setFitMode(mode)
                         result.success(true)
                     }
+                    "setDecoderMode" -> {
+                        val mode = (call.arguments as? String) ?: "HW+"
+                        KawlaniExoEngine.switchDecoderMode(this, mode)
+                        result.success(true)
+                    }
                     "extractMidThumbnail" -> {
                         val path = call.arguments as? String
                         if (path.isNullOrEmpty()) {
                             result.success(null)
                         } else {
                             thumbExecutor.execute {
-                                val bytes = KawlaniExoEngine.extractMidVideoThumbnailBytes(this, path)
+                                val bytes = KawlaniExoEngine.extractMediaThumbnailBytes(this, path)
                                 runOnUiThread {
                                     result.success(bytes)
                                 }

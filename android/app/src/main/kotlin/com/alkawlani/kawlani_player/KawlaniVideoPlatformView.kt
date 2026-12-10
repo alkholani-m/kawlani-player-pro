@@ -6,6 +6,7 @@ import android.view.SurfaceView
 import android.view.View
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import io.flutter.plugin.platform.PlatformView
@@ -18,7 +19,7 @@ class KawlaniVideoPlatformView(context: Context) : PlatformView {
         isFocusable = false
         setOnTouchListener { _, _ -> false }
         setShutterBackgroundColor(Color.BLACK)
-        setKeepContentOnPlayerReset(true)
+        setKeepContentOnPlayerReset(false)
         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
         player = KawlaniExoEngine.getOrCreatePlayer(context)
         (videoSurfaceView as? SurfaceView)?.apply {
@@ -29,6 +30,10 @@ class KawlaniVideoPlatformView(context: Context) : PlatformView {
 
     init {
         activeView = this
+    }
+
+    fun rebindPlayer(newPlayer: ExoPlayer) {
+        playerView.player = newPlayer
     }
 
     fun setFitMode(mode: String) {

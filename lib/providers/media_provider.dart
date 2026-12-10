@@ -107,6 +107,10 @@ class MediaProvider extends ChangeNotifier {
   bool bgAutoContinue = true;
   String bgCurrentTitle = '';
   String bgCurrentPath = '';
+  String bgCurrentMediaId = '';
+
+  List<BgAudioQueueItem> get bgQueue => _bgQueue;
+  int get bgCurrentIndex => _bgIndex;
 
   bool isLoading = true;
   bool isLoadingMoreVideos = false;
@@ -229,6 +233,10 @@ class MediaProvider extends ChangeNotifier {
         await _exoChannel.invokeMethod('play');
       } else if (bgAutoContinue && _bgIndex < _bgQueue.length - 1) {
         await _playBgIndex(_bgIndex + 1);
+      } else {
+        isBgAudioPlaying = false;
+        await _syncBgServiceNotification();
+        notifyListeners();
       }
     } else if (call.method == 'onExoState') {
       final args = call.arguments as Map?;
@@ -244,9 +252,7 @@ class MediaProvider extends ChangeNotifier {
   Future<dynamic> _handleBgNotificationCall(MethodCall call) async {
     switch (call.method) {
       case 'onNotificationPrevious':
-        if (_bgQueue.isNotEmpty && _bgIndex > 0) {
-          await _playBgIndex(_bgIndex - 1);
-        }
+        await playBgPrevious();
         break;
       case 'onNotificationTogglePlay':
         final targetPlay = call.arguments is bool
@@ -263,9 +269,7 @@ class MediaProvider extends ChangeNotifier {
         notifyListeners();
         break;
       case 'onNotificationNext':
-        if (_bgQueue.isNotEmpty && _bgIndex < _bgQueue.length - 1) {
-          await _playBgIndex(_bgIndex + 1);
-        }
+        await playBgNext();
         break;
       case 'onNotificationModeChanged':
         final args = call.arguments as Map?;
@@ -279,6 +283,47 @@ class MediaProvider extends ChangeNotifier {
         await stopIndependentBackgroundAudio();
         break;
     }
+  }
+
+  Future<void> toggleBgPlayPause() async {
+    if (!bgAudioActive) return;
+    if (isBgAudioPlaying) {
+      await _exoChannel.invokeMethod('pause');
+      isBgAudioPlaying = false;
+    } else {
+      await _exoChannel.invokeMethod('play');
+      isBgAudioPlaying = true;
+    }
+    await _syncBgServiceNotification();
+    notifyListeners();
+  }
+
+  Future<void> playBgPrevious() async {
+    if (_bgQueue.length <= 1) return;
+    final prevIdx = (_bgIndex - 1 + _bgQueue.length) % _bgQueue.length;
+    await _playBgIndex(prevIdx);
+  }
+
+  Future<void> playBgNext() async {
+    if (_bgQueue.length <= 1) return;
+    final nextIdx = (_bgIndex + 1) % _bgQueue.length;
+    await _playBgIndex(nextIdx);
+  }
+
+  Future<void> cycleBgPlaybackMode() async {
+    if (!bgLooping && bgAutoContinue) {
+      bgLooping = true;
+      bgAutoContinue = false;
+    } else if (bgLooping) {
+      bgLooping = false;
+      bgAutoContinue = false;
+    } else {
+      bgLooping = false;
+      bgAutoContinue = true;
+    }
+    await _exoChannel.invokeMethod('setRepeatOne', bgLooping);
+    await _syncBgServiceNotification();
+    notifyListeners();
   }
 
   Future<void> startIndependentBackgroundAudio({
@@ -303,8 +348,14 @@ class MediaProvider extends ChangeNotifier {
     bgAutoContinue = autoContinue;
     bgCurrentTitle = title;
     bgCurrentPath = filePath;
+    bgCurrentMediaId = mediaId;
     bgAudioActive = true;
     isBgAudioPlaying = true;
+
+    if (mediaId.isNotEmpty && !thumbnailCache.containsKey(mediaId)) {
+      // ignore: unawaited_futures
+      getThumbnailByIdOrEntity(videoId: mediaId);
+    }
 
     await _exoChannel.invokeMethod('setPlaylistAndPlay', {
       'paths': [filePath],
@@ -330,7 +381,12 @@ class MediaProvider extends ChangeNotifier {
 
     bgCurrentTitle = item.title;
     bgCurrentPath = path;
+    bgCurrentMediaId = item.id;
     isBgAudioPlaying = true;
+    if (item.id.isNotEmpty && !thumbnailCache.containsKey(item.id)) {
+      // ignore: unawaited_futures
+      getThumbnailByIdOrEntity(videoId: item.id, entity: item.asset);
+    }
     await _exoChannel.invokeMethod('setPlaylistAndPlay', {
       'paths': [path],
       'startIndex': 0,
@@ -347,8 +403,8 @@ class MediaProvider extends ChangeNotifier {
         'path': bgCurrentPath,
         'loop': bgLooping,
         'autoContinue': bgAutoContinue,
-        'hasPrevious': _bgQueue.length > 1 && _bgIndex > 0,
-        'hasNext': _bgQueue.length > 1 && _bgIndex < _bgQueue.length - 1,
+        'hasPrevious': _bgQueue.length > 1,
+        'hasNext': _bgQueue.length > 1,
         'isPlaying': isBgAudioPlaying,
         'accentColor':
             AppThemeController.activeTheme.value.primaryColor.toARGB32(),
@@ -591,7 +647,7 @@ class MediaProvider extends ChangeNotifier {
     }
   }
 
-  /// التقاط الصورة المصغرة من منتصف الفيديو (30%) عبر المحرك الأصلي وحفظها على القرص
+  /// استخراج الصورة المصغرة (30% من منتصف الفيديو، أو غلاف الألبوم لملفات الصوت)
   Future<Uint8List?> getThumbnailByIdOrEntity({
     required String videoId,
     AssetEntity? entity,
@@ -641,7 +697,7 @@ class MediaProvider extends ChangeNotifier {
       );
 
       if (bytes != null && bytes.isNotEmpty) {
-        if (thumbnailCache.length > 400) {
+        if (thumbnailCache.length > 420) {
           thumbnailCache.remove(thumbnailCache.keys.first);
         }
         thumbnailCache[videoId] = bytes;
@@ -667,7 +723,7 @@ class MediaProvider extends ChangeNotifier {
     }
   }
 
-  /// استخراج المسار الحقيقي الكامل للمجلد لتمييز المجلدات المتشابهة في الاسم
+  /// تنسيق مسار المجلد الحقيقي الكامل ليعرض كاملاً بوضوح (Internal/... أو SD Card/...)
   ({String subtitle, FolderCategory category}) _classifyFolderWithFullPath(
     AssetPathEntity path,
     String? relativePath,
@@ -679,19 +735,18 @@ class MediaProvider extends ChangeNotifier {
     final isExternalSd = relLower.contains('/storage/') &&
         !relLower.contains('/storage/emulated/0');
 
-    final String fullPathDisplay;
-    if (cleanRel.isEmpty) {
-      fullPathDisplay = '/storage/emulated/0/${path.name}';
-    } else if (cleanRel.startsWith('/')) {
-      fullPathDisplay = cleanRel.endsWith('/')
-          ? cleanRel.substring(0, cleanRel.length - 1)
-          : cleanRel;
-    } else {
-      final trimmed = cleanRel.endsWith('/')
-          ? cleanRel.substring(0, cleanRel.length - 1)
-          : cleanRel;
-      fullPathDisplay = '/storage/emulated/0/$trimmed';
+    String trimmed = cleanRel.endsWith('/')
+        ? cleanRel.substring(0, cleanRel.length - 1)
+        : cleanRel;
+    if (trimmed.startsWith('/storage/emulated/0/')) {
+      trimmed = trimmed.replaceFirst('/storage/emulated/0/', '');
+    } else if (trimmed.startsWith('/')) {
+      trimmed = trimmed.substring(1);
     }
+
+    final String fullPathDisplay = trimmed.isEmpty
+        ? (isExternalSd ? 'SD Card/${path.name}' : 'Internal/${path.name}')
+        : (isExternalSd ? 'SD Card/$trimmed' : 'Internal/$trimmed');
 
     if (isExternalSd) {
       return (subtitle: fullPathDisplay, category: FolderCategory.sdCard);

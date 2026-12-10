@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../screens/settings_screen.dart';
 
@@ -522,14 +523,17 @@ class _MiniSpeedSnakePainter extends CustomPainter {
 }
 
 /// 3. حلقة الأنبوب الزجاجي الدائري للصوتيات
+/// 3. حلقة الأنبوب الزجاجي الدائري للصوتيات مع عرض الصورة المصغرة في الخلفية
 class KawlaniSnakeAudioDisc extends StatefulWidget {
   final bool isPlaying;
   final String title;
+  final Uint8List? thumbnailBytes;
 
   const KawlaniSnakeAudioDisc({
     super.key,
     required this.isPlaying,
     required this.title,
+    this.thumbnailBytes,
   });
 
   @override
@@ -572,43 +576,69 @@ class _KawlaniSnakeAudioDiscState extends State<KawlaniSnakeAudioDisc>
     return SizedBox(
       width: 245,
       height: 245,
-      child: AnimatedBuilder(
-        animation: _ctrl,
-        builder: (context, _) {
-          return CustomPaint(
-            painter: _SnakeMouseChasePainter(
-              phase: _ctrl.value * 2 * math.pi,
-              accent: accent,
-            ),
-            child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.graphic_eq_rounded, color: accent, size: 28),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'KAWLANI AUDIO',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w900,
-                      fontSize: 11,
-                      letterSpacing: 1.0,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          if (widget.thumbnailBytes != null)
+            ClipOval(
+              child: SizedBox(
+                width: 146,
+                height: 146,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Image.memory(
+                      widget.thumbnailBytes!,
+                      fit: BoxFit.cover,
+                      gaplessPlayback: true,
                     ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    widget.isPlaying ? 'Playing' : 'Paused',
-                    style: TextStyle(
-                      color: accent,
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
+                    Container(
+                      color: Colors.black.withValues(alpha: 0.48),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          );
-        },
+          AnimatedBuilder(
+            animation: _ctrl,
+            builder: (context, _) {
+              return CustomPaint(
+                size: const Size(245, 245),
+                painter: _SnakeMouseChasePainter(
+                  phase: _ctrl.value * 2 * math.pi,
+                  accent: accent,
+                ),
+              );
+            },
+          ),
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.graphic_eq_rounded, color: accent, size: 28),
+              const SizedBox(height: 6),
+              const Text(
+                'KAWLANI AUDIO',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 11,
+                  letterSpacing: 1.0,
+                  shadows: [Shadow(color: Colors.black, blurRadius: 6)],
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                widget.isPlaying ? 'Playing' : 'Paused',
+                style: TextStyle(
+                  color: accent,
+                  fontSize: 10,
+                  fontWeight: FontWeight.bold,
+                  shadows: const [Shadow(color: Colors.black, blurRadius: 6)],
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

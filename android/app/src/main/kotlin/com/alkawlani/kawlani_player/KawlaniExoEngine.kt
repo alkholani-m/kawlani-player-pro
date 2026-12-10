@@ -32,11 +32,27 @@ object KawlaniExoEngine {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var progressRunnable: Runnable? = null
     private var completedDispatchedForCurrentItem = false
+    private var currentDecoderMode: String = "HW+" // HW, HW+, SW
 
     var onPlaybackStateChangedCallback: ((Boolean) -> Unit)? = null
 
     fun attachChannel(channel: MethodChannel) {
         eventChannel = channel
+    }
+
+    private fun buildRenderersFactory(context: Context, mode: String): DefaultRenderersFactory {
+        val factory = DefaultRenderersFactory(context.applicationContext)
+        return when (mode) {
+            "HW" -> factory
+                .setEnableDecoderFallback(false)
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+            "SW" -> factory
+                .setEnableDecoderFallback(true)
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            else -> factory // HW+ Hybrid
+                .setEnableDecoderFallback(true)
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+        }
     }
 
     fun getOrCreatePlayer(context: Context): ExoPlayer {
@@ -51,9 +67,7 @@ object KawlaniExoEngine {
             )
             .build()
 
-        val renderersFactory = DefaultRenderersFactory(context.applicationContext)
-            .setEnableDecoderFallback(true)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+        val renderersFactory = buildRenderersFactory(context, currentDecoderMode)
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -71,6 +85,13 @@ object KawlaniExoEngine {
                 playWhenReady = true
             }
 
+        attachListeners(player)
+        exoPlayer = player
+        startProgressTicker()
+        return player
+    }
+
+    private fun attachListeners(player: ExoPlayer) {
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 emitState()
@@ -117,10 +138,33 @@ object KawlaniExoEngine {
                 setupLoudnessEnhancer(audioSessionId)
             }
         })
+    }
 
-        exoPlayer = player
-        startProgressTicker()
-        return player
+    /// تبديل وضع فك التشفير (HW / HW+ / SW) مع الحفاظ على موضع التشغيل الحالي
+    fun switchDecoderMode(context: Context, mode: String) {
+        if (currentDecoderMode == mode && exoPlayer != null) return
+        currentDecoderMode = mode
+
+        val oldPlayer = exoPlayer ?: return
+        val currentItem = oldPlayer.currentMediaItem
+        val posMs = oldPlayer.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = oldPlayer.isPlaying
+        val speed = oldPlayer.playbackParameters.speed
+        val repeat = oldPlayer.repeatMode
+
+        oldPlayer.release()
+        exoPlayer = null
+
+        val newPlayer = getOrCreatePlayer(context)
+        KawlaniVideoPlatformView.activeView?.rebindPlayer(newPlayer)
+
+        if (currentItem != null) {
+            newPlayer.setMediaItem(currentItem, posMs)
+            newPlayer.playbackParameters = PlaybackParameters(speed)
+            newPlayer.repeatMode = repeat
+            newPlayer.prepare()
+            newPlayer.playWhenReady = wasPlaying
+        }
     }
 
     private fun setupLoudnessEnhancer(sessionId: Int) {
@@ -227,8 +271,8 @@ object KawlaniExoEngine {
     fun getDurationMs(): Long = (exoPlayer?.duration ?: 0L).coerceAtLeast(0L)
     fun isPlaying(): Boolean = exoPlayer?.isPlaying == true
 
-    /// استخراج صورة مصغرة نقية من منتصف الفيديو (30% من المدة) لتجنب الشاشات السوداء في البداية
-    fun extractMidVideoThumbnailBytes(context: Context, path: String): ByteArray? {
+    /// استخراج صورة مصغرة من 30% من منتصف الفيديو، أو غلاف الألبوم لملفات الصوت
+    fun extractMediaThumbnailBytes(context: Context, path: String): ByteArray? {
         val retriever = MediaMetadataRetriever()
         return try {
             if (path.startsWith("content://")) {
@@ -236,13 +280,21 @@ object KawlaniExoEngine {
             } else {
                 retriever.setDataSource(path)
             }
+
+            // 1. إذا كان ملفاً صوتياً ويحتوي على غلاف ألبوم مدمج (Embedded Picture)
+            val embeddedArt = retriever.embeddedPicture
+            if (embeddedArt != null && embeddedArt.isNotEmpty()) {
+                return embeddedArt
+            }
+
+            // 2. إذا كان فيديو، نأخذ إطاراً من 30% من المدة لتجنب الشاشة السوداء في البداية
             val durationMs = retriever.extractMetadata(
                 MediaMetadataRetriever.METADATA_KEY_DURATION
             )?.toLongOrNull() ?: 0L
 
             val targetUs = when {
-                durationMs > 4_000L -> (durationMs * 300L) // 30% من مدة الفيديو بالميكروثانية
-                durationMs > 1_000L -> (durationMs * 500L) // 50% للفيديوهات القصيرة جداً
+                durationMs > 4_000L -> (durationMs * 300L)
+                durationMs > 1_000L -> (durationMs * 500L)
                 else -> 500_000L
             }
 

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -13,6 +14,8 @@ class AudioPlayerScreen extends StatefulWidget {
   final String mediaId;
   final List<PlayerQueueItem> playlist;
   final int initialIndex;
+  final Uint8List? initialThumbnail;
+  final int initialPositionMs;
 
   const AudioPlayerScreen({
     super.key,
@@ -21,6 +24,8 @@ class AudioPlayerScreen extends StatefulWidget {
     required this.mediaId,
     this.playlist = const [],
     this.initialIndex = 0,
+    this.initialThumbnail,
+    this.initialPositionMs = 0,
   });
 
   @override
@@ -37,6 +42,7 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
   late List<PlayerQueueItem> _queue;
   late int _currentIndex;
   String _activePath = '';
+  Uint8List? _activeThumbnail;
 
   int _positionMs = 0;
   int _durationMs = 0;
@@ -62,12 +68,28 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _mediaProvider ??= Provider.of<MediaProvider>(context, listen: false);
+    if (_activeThumbnail == null && _mediaProvider != null) {
+      _activeThumbnail = _mediaProvider!.thumbnailCache[_currentId];
+      if (_activeThumbnail == null && _currentId.isNotEmpty) {
+        _mediaProvider!
+            .getThumbnailByIdOrEntity(
+          videoId: _currentId,
+          entity: _queue.isNotEmpty ? _queue[_currentIndex].asset : null,
+        )
+            .then((bytes) {
+          if (mounted && !_isDisposed && bytes != null) {
+            setState(() => _activeThumbnail = bytes);
+          }
+        });
+      }
+    }
   }
 
   @override
   void initState() {
     super.initState();
     _activePath = widget.filePath;
+    _activeThumbnail = widget.initialThumbnail;
     if (widget.playlist.isNotEmpty) {
       _queue = widget.playlist;
       _currentIndex = widget.initialIndex.clamp(0, _queue.length - 1);
@@ -92,7 +114,9 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
       }
     });
 
-    _openCurrentAudio();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _openCurrentAudio(overrideResumeMs: widget.initialPositionMs);
+    });
   }
 
   Future<dynamic> _handleExoEvents(MethodCall call) async {
@@ -186,18 +210,35 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
     }
   }
 
-  Future<void> _openCurrentAudio() async {
+  Future<void> _openCurrentAudio({int overrideResumeMs = 0}) async {
     if (_isDisposed) return;
+    if (_mediaProvider?.bgAudioActive == true) {
+      await _mediaProvider!.stopIndependentBackgroundAudio();
+    }
     final item = _queue[_currentIndex];
     final path = await item.resolvePath(_mediaProvider);
     if (path == null || path.isEmpty || _isDisposed) return;
     _activePath = path;
 
-    final resumeMs = _mediaProvider?.getSavedPositionMs(
-          _activePath,
-          mediaId: _currentId,
-        ) ??
-        0;
+    _activeThumbnail = _mediaProvider?.thumbnailCache[item.id] ??
+        (item.id == widget.mediaId ? widget.initialThumbnail : null);
+    if (_activeThumbnail == null && _mediaProvider != null) {
+      _mediaProvider!
+          .getThumbnailByIdOrEntity(videoId: item.id, entity: item.asset)
+          .then((bytes) {
+        if (mounted && !_isDisposed && bytes != null) {
+          setState(() => _activeThumbnail = bytes);
+        }
+      });
+    }
+
+    final resumeMs = overrideResumeMs > 1500
+        ? overrideResumeMs
+        : (_mediaProvider?.getSavedPositionMs(
+              _activePath,
+              mediaId: _currentId,
+            ) ??
+            0);
 
     await _exoChannel.invokeMethod('setPlaylistAndPlay', {
       'paths': [_activePath],
@@ -210,7 +251,7 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
     if (mounted) {
       setState(() {
         _isPlaying = true;
-        _positionMs = 0;
+        _positionMs = resumeMs;
       });
     }
   }
@@ -314,193 +355,197 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
     final maxMs = _durationMs > 0 ? _durationMs : 1;
     final ratio = (_positionMs / maxMs).clamp(0.0, 1.0);
 
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _exitAudioScreen();
-      },
-      child: Scaffold(
-        backgroundColor: bg,
-        appBar: AppBar(
-          leading: IconButton(
-            icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 30),
-            onPressed: _exitAudioScreen,
-          ),
-          title: const Text('Now Playing'),
-          actions: [
-            TextButton(
-              onPressed: _cycleSpeed,
-              child: Text(
-                '${_playbackSpeed}x',
-                style: TextStyle(color: accent, fontWeight: FontWeight.bold),
-              ),
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _exitAudioScreen();
+        },
+        child: Scaffold(
+          backgroundColor: bg,
+          appBar: AppBar(
+            leading: IconButton(
+              icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 30),
+              onPressed: _exitAudioScreen,
             ),
-          ],
-        ),
-        body: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: surface,
-                    border: Border.all(
-                      color: accent.withValues(alpha: 0.35),
-                      width: 1.5,
+            title: const Text('Now Playing'),
+            actions: [
+              TextButton(
+                onPressed: _cycleSpeed,
+                child: Text(
+                  '${_playbackSpeed}x',
+                  style: TextStyle(color: accent, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          body: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: surface,
+                      border: Border.all(
+                        color: accent.withValues(alpha: 0.35),
+                        width: 1.5,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: accent.withValues(alpha: 0.14),
+                          blurRadius: 28,
+                        ),
+                      ],
                     ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: accent.withValues(alpha: 0.14),
-                        blurRadius: 28,
+                    child: KawlaniSnakeAudioDisc(
+                      isPlaying: _isPlaying,
+                      title: _currentTitle,
+                      thumbnailBytes: _activeThumbnail,
+                    ),
+                  ),
+                  Column(
+                    children: [
+                      Text(
+                        _currentTitle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: textColor,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 18,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Track ${_currentIndex + 1} of ${_queue.length}',
+                        style: TextStyle(color: subTextColor, fontSize: 12),
                       ),
                     ],
                   ),
-                  child: KawlaniSnakeAudioDisc(
-                    isPlaying: _isPlaying,
-                    title: _currentTitle,
+                  Column(
+                    children: [
+                      KawlaniSnakeSeekBar(
+                        progress: ratio,
+                        isPlaying: _isPlaying,
+                        onSeekRatio: (r) {
+                          if (!_isDisposed && _durationMs > 0) {
+                            final targetMs = (r * _durationMs).round();
+                            setState(() => _positionMs = targetMs);
+                            _exoChannel.invokeMethod('seekTo', targetMs);
+                          }
+                        },
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(_fmt(Duration(milliseconds: _positionMs)),
+                              style:
+                                  TextStyle(color: subTextColor, fontSize: 12)),
+                          Text(_fmt(Duration(milliseconds: _durationMs)),
+                              style:
+                                  TextStyle(color: subTextColor, fontSize: 12)),
+                        ],
+                      ),
+                    ],
                   ),
-                ),
-                Column(
-                  children: [
-                    Text(
-                      _currentTitle,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: textColor,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 18,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Track ${_currentIndex + 1} of ${_queue.length}',
-                      style: TextStyle(color: subTextColor, fontSize: 12),
-                    ),
-                  ],
-                ),
-                Column(
-                  children: [
-                    KawlaniSnakeSeekBar(
-                      progress: ratio,
-                      isPlaying: _isPlaying,
-                      onSeekRatio: (r) {
-                        if (!_isDisposed && _durationMs > 0) {
-                          final targetMs = (r * _durationMs).round();
-                          setState(() => _positionMs = targetMs);
-                          _exoChannel.invokeMethod('seekTo', targetMs);
-                        }
-                      },
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(_fmt(Duration(milliseconds: _positionMs)),
-                            style: TextStyle(
-                                color: subTextColor, fontSize: 12)),
-                        Text(_fmt(Duration(milliseconds: _durationMs)),
-                            style: TextStyle(
-                                color: subTextColor, fontSize: 12)),
-                      ],
-                    ),
-                  ],
-                ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    IconButton(
-                      tooltip: 'Repeat',
-                      icon: Icon(
-                        _isLooping
-                            ? Icons.repeat_one_rounded
-                            : Icons.repeat_rounded,
-                        color: _isLooping ? accent : subTextColor,
-                        size: 26,
-                      ),
-                      onPressed: () async {
-                        setState(() => _isLooping = !_isLooping);
-                        await _exoChannel.invokeMethod(
-                            'setRepeatOne', _isLooping);
-                        await _syncNotification();
-                      },
-                    ),
-                    IconButton(
-                      tooltip: 'Previous',
-                      icon: Icon(
-                        Icons.skip_previous_rounded,
-                        color: _hasPrevious
-                            ? textColor
-                            : subTextColor.withValues(alpha: 0.35),
-                        size: 36,
-                      ),
-                      onPressed: _hasPrevious
-                          ? () => _playIndex(
-                              (_currentIndex - 1 + _queue.length) %
-                                  _queue.length)
-                          : null,
-                    ),
-                    IconButton.filled(
-                      style: IconButton.styleFrom(
-                        backgroundColor: accent,
-                        foregroundColor: Colors.black,
-                        padding: const EdgeInsets.all(16),
-                      ),
-                      iconSize: 38,
-                      icon: Icon(_isPlaying
-                          ? Icons.pause_rounded
-                          : Icons.play_arrow_rounded),
-                      onPressed: () async {
-                        if (_isPlaying) {
-                          await _exoChannel.invokeMethod('pause');
-                          setState(() => _isPlaying = false);
-                        } else {
-                          await _exoChannel.invokeMethod('play');
-                          setState(() => _isPlaying = true);
-                        }
-                        await _syncNotification();
-                      },
-                    ),
-                    IconButton(
-                      tooltip: 'Next',
-                      icon: Icon(
-                        Icons.skip_next_rounded,
-                        color: _hasNext
-                            ? textColor
-                            : subTextColor.withValues(alpha: 0.35),
-                        size: 36,
-                      ),
-                      onPressed: _hasNext
-                          ? () => _playIndex(
-                              (_currentIndex + 1) % _queue.length)
-                          : null,
-                    ),
-                    IconButton(
-                      tooltip: 'Background Audio',
-                      icon: Icon(
-                        Icons.headphones_rounded,
-                        color: _backgroundAudioActive ? accent : subTextColor,
-                        size: 26,
-                      ),
-                      onPressed: () async {
-                        setState(() =>
-                            _backgroundAudioActive = !_backgroundAudioActive);
-                        if (_backgroundAudioActive) {
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      IconButton(
+                        tooltip: 'Repeat',
+                        icon: Icon(
+                          _isLooping
+                              ? Icons.repeat_one_rounded
+                              : Icons.repeat_rounded,
+                          color: _isLooping ? accent : subTextColor,
+                          size: 26,
+                        ),
+                        onPressed: () async {
+                          setState(() => _isLooping = !_isLooping);
+                          await _exoChannel.invokeMethod(
+                              'setRepeatOne', _isLooping);
                           await _syncNotification();
-                        } else {
-                          await _bgAudioChannel
-                              .invokeMethod('stopBackgroundAudio');
-                        }
-                      },
-                    ),
-                  ],
-                ),
-              ],
+                        },
+                      ),
+                      IconButton(
+                        tooltip: 'Previous',
+                        icon: Icon(
+                          Icons.skip_previous_rounded,
+                          color: _hasPrevious
+                              ? textColor
+                              : subTextColor.withValues(alpha: 0.35),
+                          size: 36,
+                        ),
+                        onPressed: _hasPrevious
+                            ? () => _playIndex(
+                                (_currentIndex - 1 + _queue.length) %
+                                    _queue.length)
+                            : null,
+                      ),
+                      IconButton.filled(
+                        style: IconButton.styleFrom(
+                          backgroundColor: accent,
+                          foregroundColor: Colors.black,
+                          padding: const EdgeInsets.all(16),
+                        ),
+                        iconSize: 38,
+                        icon: Icon(_isPlaying
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded),
+                        onPressed: () async {
+                          if (_isPlaying) {
+                            await _exoChannel.invokeMethod('pause');
+                            setState(() => _isPlaying = false);
+                          } else {
+                            await _exoChannel.invokeMethod('play');
+                            setState(() => _isPlaying = true);
+                          }
+                          await _syncNotification();
+                        },
+                      ),
+                      IconButton(
+                        tooltip: 'Next',
+                        icon: Icon(
+                          Icons.skip_next_rounded,
+                          color: _hasNext
+                              ? textColor
+                              : subTextColor.withValues(alpha: 0.35),
+                          size: 36,
+                        ),
+                        onPressed: _hasNext
+                            ? () => _playIndex(
+                                (_currentIndex + 1) % _queue.length)
+                            : null,
+                      ),
+                      IconButton(
+                        tooltip: 'Background Audio',
+                        icon: Icon(
+                          Icons.headphones_rounded,
+                          color: _backgroundAudioActive ? accent : subTextColor,
+                          size: 26,
+                        ),
+                        onPressed: () async {
+                          setState(() =>
+                              _backgroundAudioActive = !_backgroundAudioActive);
+                          if (_backgroundAudioActive) {
+                            await _syncNotification();
+                          } else {
+                            await _bgAudioChannel
+                                .invokeMethod('stopBackgroundAudio');
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),

@@ -367,9 +367,9 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       if (asBackgroundAudio) {
-        final bgQueue = entities
+        final lazyQueue = entities
             .map(
-              (e) => BgAudioQueueItem(
+              (e) => PlayerQueueItem(
                 id: e.id,
                 title: e.title ?? 'Video',
                 filePath: e.id == target.id
@@ -380,21 +380,20 @@ class _HomeScreenState extends State<HomeScreen> {
             )
             .toList();
 
-        await provider.startIndependentBackgroundAudio(
-          filePath: targetPath,
-          title: target.title ?? 'Video Audio',
-          mediaId: target.id,
-          queue: bgQueue,
-          startIndex: startIndex,
-        );
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Background Audio: ${target.title}'),
-              duration: const Duration(seconds: 2),
+        if (!context.mounted) return;
+        await Navigator.push(
+          context,
+          _smoothFadeRoute(
+            AudioPlayerScreen(
+              filePath: targetPath,
+              title: target.title ?? 'Video Audio',
+              mediaId: target.id,
+              playlist: lazyQueue,
+              initialIndex: startIndex,
+              initialThumbnail: provider.thumbnailCache[target.id],
             ),
-          );
-        }
+          ),
+        );
         return;
       }
 
@@ -476,6 +475,7 @@ class _HomeScreenState extends State<HomeScreen> {
             mediaId: target.id,
             playlist: lazyQueue,
             initialIndex: startIndex,
+            initialThumbnail: provider.thumbnailCache[target.id],
           ),
         ),
       );
@@ -1043,6 +1043,252 @@ class _HomeScreenState extends State<HomeScreen> {
     } catch (_) {}
   }
 
+  Widget _buildBottomMiniAudioBar(
+    MediaProvider provider,
+    Color accent,
+    Color cardColor,
+    Color textColor,
+    Color subTextColor,
+  ) {
+    final thumbBytes = provider.thumbnailCache[provider.bgCurrentMediaId];
+    final modeIcon = provider.bgLooping
+        ? Icons.repeat_one_rounded
+        : (provider.bgAutoContinue
+            ? Icons.repeat_rounded
+            : Icons.stop_circle_outlined);
+    final modeTooltip = provider.bgLooping
+        ? 'Repeat Current'
+        : (provider.bgAutoContinue ? 'Auto Next' : 'Stop After Current');
+
+    return InkWell(
+      onTap: () {
+        final queueItems = provider.bgQueue
+            .map(
+              (q) => PlayerQueueItem(
+                id: q.id,
+                title: q.title,
+                filePath: q.filePath,
+                asset: q.asset,
+              ),
+            )
+            .toList();
+        Navigator.push(
+          context,
+          _smoothFadeRoute(
+            AudioPlayerScreen(
+              filePath: provider.bgCurrentPath,
+              title: provider.bgCurrentTitle,
+              mediaId: provider.bgCurrentMediaId,
+              playlist: queueItems,
+              initialIndex: provider.bgCurrentIndex,
+              initialThumbnail: thumbBytes,
+            ),
+          ),
+        );
+      },
+      child: Container(
+        height: 62,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: cardColor,
+          border: Border(
+            top: BorderSide(color: accent.withValues(alpha: 0.45), width: 1.1),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.25),
+              blurRadius: 8,
+              offset: const Offset(0, -2),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Container(
+                width: 44,
+                height: 44,
+                color: accent.withValues(alpha: 0.16),
+                child: thumbBytes != null
+                    ? Image.memory(thumbBytes, fit: BoxFit.cover)
+                    : Icon(Icons.headphones_rounded, color: accent, size: 22),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    provider.bgCurrentTitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: textColor,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    modeTooltip,
+                    style: TextStyle(
+                      color: accent,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: 'Previous',
+              icon: Icon(Icons.skip_previous_rounded, color: textColor, size: 22),
+              onPressed: provider.playBgPrevious,
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: provider.isBgAudioPlaying ? 'Pause' : 'Play',
+              icon: Icon(
+                provider.isBgAudioPlaying
+                    ? Icons.pause_circle_filled_rounded
+                    : Icons.play_circle_fill_rounded,
+                color: accent,
+                size: 30,
+              ),
+              onPressed: provider.toggleBgPlayPause,
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: 'Next',
+              icon: Icon(Icons.skip_next_rounded, color: textColor, size: 22),
+              onPressed: provider.playBgNext,
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: modeTooltip,
+              icon: Icon(modeIcon, color: accent, size: 20),
+              onPressed: provider.cycleBgPlaybackMode,
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: 'Close',
+              icon: Icon(Icons.close_rounded, color: subTextColor, size: 19),
+              onPressed: provider.stopIndependentBackgroundAudio,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAppBarTitle(
+      Color accent, Color textColor, Color subTextColor) {
+    if (_currentTab == 1) {
+      return Text(
+        'Videos',
+        style: TextStyle(
+          color: textColor,
+          fontWeight: FontWeight.w900,
+          fontSize: 21,
+          letterSpacing: 0.4,
+        ),
+      );
+    }
+    if (_currentTab == 2) {
+      return Text(
+        'Music',
+        style: TextStyle(
+          color: textColor,
+          fontWeight: FontWeight.w900,
+          fontSize: 21,
+          letterSpacing: 0.4,
+        ),
+      );
+    }
+    if (_currentTab == 3) {
+      return Text(
+        'Settings',
+        style: TextStyle(
+          color: textColor,
+          fontWeight: FontWeight.w900,
+          fontSize: 21,
+          letterSpacing: 0.4,
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        const KawlaniCircularViperEmblem(
+          size: 40,
+          isFab: false,
+        ),
+        const SizedBox(width: 10),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                ShaderMask(
+                  shaderCallback: (bounds) => LinearGradient(
+                    colors: [textColor, accent],
+                  ).createShader(bounds),
+                  child: const Text(
+                    'KAWLANI',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w900,
+                      fontStyle: FontStyle.italic,
+                      fontSize: 18,
+                      letterSpacing: 0.8,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [
+                        Color(0xFFFACC15),
+                        Color(0xFFEAB308),
+                      ],
+                    ),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: const Text(
+                    'PRO',
+                    style: TextStyle(
+                      color: Colors.black,
+                      fontSize: 9,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.6,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            Text(
+              'VIPER ENGINE',
+              style: TextStyle(
+                color: subTextColor,
+                fontSize: 8.5,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.8,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<MediaProvider>();
@@ -1082,72 +1328,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                       onChanged: provider.setSearchQuery,
                     )
-                  : Row(
-                      children: [
-                        const KawlaniCircularViperEmblem(
-                          size: 40,
-                          isFab: false,
-                        ),
-                        const SizedBox(width: 10),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Row(
-                              children: [
-                                ShaderMask(
-                                  shaderCallback: (bounds) => LinearGradient(
-                                    colors: [textColor, accent],
-                                  ).createShader(bounds),
-                                  child: const Text(
-                                    'KAWLANI',
-                                    style: TextStyle(
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.w900,
-                                      fontStyle: FontStyle.italic,
-                                      fontSize: 18,
-                                      letterSpacing: 0.8,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 6, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    gradient: const LinearGradient(
-                                      colors: [
-                                        Color(0xFFFACC15),
-                                        Color(0xFFEAB308),
-                                      ],
-                                    ),
-                                    borderRadius: BorderRadius.circular(5),
-                                  ),
-                                  child: const Text(
-                                    'PRO',
-                                    style: TextStyle(
-                                      color: Colors.black,
-                                      fontSize: 9,
-                                      fontWeight: FontWeight.w900,
-                                      letterSpacing: 0.6,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            Text(
-                              'VIPER ENGINE',
-                              style: TextStyle(
-                                color: subTextColor,
-                                fontSize: 8.5,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 1.8,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
+                  : _buildAppBarTitle(accent, textColor, subTextColor),
           actions: [
             if (_isSelectionMode) ...[
               IconButton(
@@ -1231,48 +1412,24 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         body: Column(
           children: [
-            if (provider.bgAudioActive)
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.16),
-                  border: Border(
-                    bottom: BorderSide(color: accent.withValues(alpha: 0.4)),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(Icons.headphones_rounded, color: accent, size: 20),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        provider.bgCurrentTitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: textColor,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      icon:
-                          Icon(Icons.close_rounded, color: textColor, size: 20),
-                      onPressed: provider.stopIndependentBackgroundAudio,
-                    ),
-                  ],
-                ),
-              ),
             Expanded(child: _buildBody(provider, accent, cardColor)),
+            if (provider.bgAudioActive)
+              _buildBottomMiniAudioBar(
+                provider,
+                accent,
+                cardColor,
+                textColor,
+                subTextColor,
+              ),
           ],
         ),
-        // زر استكمال آخر مشاهدة دائري ثابت بالأفعى (56px بدون نص)
         floatingActionButton:
             (_currentTab != 3 && provider.recentlyWatched.isNotEmpty)
                 ? Padding(
-                    padding: const EdgeInsets.only(right: 12),
+                    padding: EdgeInsets.only(
+                      right: 12,
+                      bottom: provider.bgAudioActive ? 62 : 0,
+                    ),
                     child: GestureDetector(
                       onTap: () async {
                         await _dismissKeyboardIfOpen();
@@ -1376,7 +1533,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  /// صندوق الصورة المصغرة (يُظهر لقطة 30% من منتصف الفيديو + شارة NEW أعلى اليسار)
   Widget _buildVideoThumbnailBox({
     required MediaProvider provider,
     required String videoId,
@@ -1827,7 +1983,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     crossAxisCount: 2,
                     crossAxisSpacing: 12,
                     mainAxisSpacing: 12,
-                    childAspectRatio: 1.24,
+                    childAspectRatio: 1.15,
                   ),
                   itemBuilder: (context, index) {
                     final folder = folders[index];
@@ -1887,7 +2043,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             const SizedBox(height: 3),
                             Text(
                               fullPath,
-                              maxLines: 1,
+                              maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 color: subTextColor,
@@ -1903,7 +2059,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               )
             else
-              // قائمة مجلدات انسيابية متصلة (بدون مربعات متفرقة + عرض المسار الحقيقي الكامل)
               ListView.builder(
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
@@ -1930,7 +2085,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     },
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 16, vertical: 11),
+                          horizontal: 16, vertical: 13),
                       decoration: BoxDecoration(
                         border: Border(
                           bottom: BorderSide(
@@ -1942,8 +2097,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       child: Row(
                         children: [
                           Container(
-                            width: 44,
-                            height: 44,
+                            width: 46,
+                            height: 46,
                             decoration: BoxDecoration(
                               color: accent.withValues(alpha: 0.13),
                               borderRadius: BorderRadius.circular(13),
@@ -1993,12 +2148,13 @@ class _HomeScreenState extends State<HomeScreen> {
                                 const SizedBox(height: 4),
                                 Text(
                                   fullPath,
-                                  maxLines: 1,
+                                  maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     color: subTextColor,
                                     fontSize: 11,
                                     fontFamily: 'monospace',
+                                    height: 1.3,
                                   ),
                                 ),
                               ],
@@ -2019,7 +2175,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  /// تبويب الفيديوهات الانسيابي (Edge-to-Edge مع الدقة والجودة وشارة NEW أعلى الصورة)
   Widget _buildVideosTab(
       MediaProvider provider, Color accent, Color cardColor) {
     final videos = provider.filteredVideos;
@@ -2208,12 +2363,19 @@ class _HomeScreenState extends State<HomeScreen> {
         itemCount: audios.length,
         itemBuilder: (context, index) {
           final audio = audios[index];
+          final artBytes = provider.thumbnailCache[audio.id];
+          if (artBytes == null) {
+            // ignore: unawaited_futures
+            provider.getThumbnailByIdOrEntity(
+                videoId: audio.id, entity: audio);
+          }
+
           return RepaintBoundary(
             child: InkWell(
               onTap: () => _openAudiosList(context, provider, audios, index),
               child: Container(
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                 decoration: BoxDecoration(
                   border: Border(
                     bottom: BorderSide(
@@ -2224,14 +2386,31 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 child: Row(
                   children: [
-                    Container(
-                      width: 44,
-                      height: 44,
-                      decoration: BoxDecoration(
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Container(
+                        width: 48,
+                        height: 48,
                         color: accent.withValues(alpha: 0.14),
-                        shape: BoxShape.circle,
+                        child: artBytes != null
+                            ? Image.memory(
+                                artBytes,
+                                fit: BoxFit.cover,
+                                gaplessPlayback: true,
+                              )
+                            : Image(
+                                image: AssetEntityImageProvider(
+                                  audio,
+                                  isOriginal: false,
+                                  thumbnailSize: const ThumbnailSize(160, 160),
+                                ),
+                                fit: BoxFit.cover,
+                                gaplessPlayback: true,
+                                errorBuilder: (_, __, ___) => Icon(
+                                    Icons.music_note_rounded,
+                                    color: accent),
+                              ),
                       ),
-                      child: Icon(Icons.music_note_rounded, color: accent),
                     ),
                     const SizedBox(width: 13),
                     Expanded(
