@@ -1,13 +1,13 @@
-﻿import 'dart:math' as math;
+import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'core/services/app_lock_service.dart';
+import 'core/theme/app_theme.dart';
 import 'providers/media_provider.dart';
-import 'screens/home_screen.dart';
-import 'screens/lock_screen.dart';
-import 'screens/settings_screen.dart';
+import 'screens/home/home_screen.dart';
+import 'screens/lock/lock_screen.dart';
 
 final ValueNotifier<String?> globalCrashNotifier = ValueNotifier<String?>(null);
 

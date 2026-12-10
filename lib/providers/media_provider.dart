@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -7,83 +7,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../core/theme/app_theme.dart';
 import '../main.dart';
-import '../screens/settings_screen.dart';
-
-enum MediaSortOption { date, name, size }
-
-enum FolderCategory {
-  sdCard,
-  downloads,
-  camera,
-  whatsapp,
-  telegram,
-  screenshots,
-  movies,
-  standard,
-}
-
-class BgAudioQueueItem {
-  final String id;
-  final String title;
-  String? filePath;
-  final AssetEntity? asset;
-
-  BgAudioQueueItem({
-    required this.id,
-    required this.title,
-    this.filePath,
-    this.asset,
-  });
-}
-
-class RecentVideoItem {
-  final String id;
-  final String title;
-  final String path;
-  final int positionMs;
-  final int durationMs;
-  final int width;
-  final int height;
-  final int durationSec;
-
-  RecentVideoItem({
-    required this.id,
-    required this.title,
-    required this.path,
-    required this.positionMs,
-    required this.durationMs,
-    this.width = 0,
-    this.height = 0,
-    this.durationSec = 0,
-  });
-
-  double get progress =>
-      durationMs > 0 ? (positionMs / durationMs).clamp(0.0, 1.0) : 0.0;
-
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'title': title,
-        'path': path,
-        'positionMs': positionMs,
-        'durationMs': durationMs,
-        'width': width,
-        'height': height,
-        'durationSec': durationSec,
-      };
-
-  factory RecentVideoItem.fromJson(Map<String, dynamic> json) =>
-      RecentVideoItem(
-        id: json['id'] ?? '',
-        title: json['title'] ?? 'Video',
-        path: json['path'] ?? '',
-        positionMs: json['positionMs'] ?? 0,
-        durationMs: json['durationMs'] ?? 1,
-        width: json['width'] ?? 0,
-        height: json['height'] ?? 0,
-        durationSec: json['durationSec'] ?? 0,
-      );
-}
+import '../models/media_models.dart';
 
 class MediaProvider extends ChangeNotifier {
   static const String _seenVideoIdsKey = 'kawlani_seen_video_ids';
@@ -647,7 +573,6 @@ class MediaProvider extends ChangeNotifier {
     }
   }
 
-  /// استخراج الصورة المصغرة (30% من منتصف الفيديو، أو غلاف الألبوم لملفات الصوت)
   Future<Uint8List?> getThumbnailByIdOrEntity({
     required String videoId,
     AssetEntity? entity,
@@ -691,10 +616,12 @@ class MediaProvider extends ChangeNotifier {
         } catch (_) {}
       }
 
-      bytes ??= await targetEntity.thumbnailDataWithSize(
-        const ThumbnailSize(360, 210),
-        quality: 82,
-      );
+      if (bytes == null && targetEntity.type == AssetType.video) {
+        bytes = await targetEntity.thumbnailDataWithSize(
+          const ThumbnailSize(360, 210),
+          quality: 82,
+        );
+      }
 
       if (bytes != null && bytes.isNotEmpty) {
         if (thumbnailCache.length > 420) {
@@ -723,7 +650,6 @@ class MediaProvider extends ChangeNotifier {
     }
   }
 
-  /// تنسيق مسار المجلد الحقيقي الكامل ليعرض كاملاً بوضوح (Internal/... أو SD Card/...)
   ({String subtitle, FolderCategory category}) _classifyFolderWithFullPath(
     AssetPathEntity path,
     String? relativePath,

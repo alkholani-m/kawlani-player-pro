@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../screens/settings_screen.dart';
+import '../core/theme/app_theme.dart';
 
 class PatternLockPad extends StatefulWidget {
   final ValueChanged<List<int>> onPatternCompleted;

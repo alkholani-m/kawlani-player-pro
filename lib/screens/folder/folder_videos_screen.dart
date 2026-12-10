@@ -4,12 +4,14 @@ import 'package:flutter/services.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:photo_manager_image_provider/photo_manager_image_provider.dart';
 import 'package:provider/provider.dart';
-import '../main.dart';
-import '../providers/media_provider.dart';
-import '../widgets/kawlani_fast_scrollbar.dart';
-import '../widgets/kawlani_snake_widgets.dart';
-import 'player_screen.dart';
-import 'settings_screen.dart';
+import '../../core/theme/app_theme.dart';
+import '../../main.dart';
+import '../../models/media_models.dart';
+import '../../providers/media_provider.dart';
+import '../../widgets/kawlani_fast_scrollbar.dart';
+import '../../widgets/kawlani_snake_widgets.dart';
+import '../audio/audio_player_screen.dart';
+import '../player/player_screen.dart';
 
 class FolderVideosScreen extends StatefulWidget {
   final AssetPathEntity folder;
@@ -284,9 +286,9 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
       if (targetPath == null || targetPath.isEmpty) return;
 
       if (asBackgroundAudio) {
-        final bgQueue = list
+        final lazyQueue = list
             .map(
-              (e) => BgAudioQueueItem(
+              (e) => PlayerQueueItem(
                 id: e.id,
                 title: e.title ?? 'Video',
                 filePath: e.id == target.id
@@ -297,21 +299,20 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
             )
             .toList();
 
-        await provider.startIndependentBackgroundAudio(
-          filePath: targetPath,
-          title: target.title ?? 'Video Audio',
-          mediaId: target.id,
-          queue: bgQueue,
-          startIndex: index,
-        );
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Background Audio: ${target.title}'),
-              duration: const Duration(seconds: 2),
+        if (!mounted) return;
+        await Navigator.push(
+          context,
+          _smoothFadeRoute(
+            AudioPlayerScreen(
+              filePath: targetPath,
+              title: target.title ?? 'Video Audio',
+              mediaId: target.id,
+              playlist: lazyQueue,
+              initialIndex: index,
+              initialThumbnail: provider.thumbnailCache[target.id],
             ),
-          );
-        }
+          ),
+        );
         return;
       }
 
@@ -833,7 +834,6 @@ class _FolderVideosScreenState extends State<FolderVideosScreen> {
                           },
                           child: ListView.builder(
                             controller: _folderScrollController,
-                            cacheExtent: 650,
                             padding: const EdgeInsets.only(
                                 top: 4, bottom: 24, right: 16),
                             itemCount: sortedList.length + (_hasMore ? 1 : 0),

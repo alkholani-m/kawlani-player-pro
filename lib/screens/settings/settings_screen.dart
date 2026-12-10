@@ -1,170 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
-import '../core/services/app_lock_service.dart';
-import '../core/services/app_update_service.dart';
-import '../main.dart';
-import '../widgets/pattern_lock_pad.dart';
-
-class AppThemePreset {
-  final String id;
-  final String name;
-  final Color primaryColor;
-  final Color backgroundColor;
-  final Color surfaceColor;
-
-  const AppThemePreset({
-    required this.id,
-    required this.name,
-    required this.primaryColor,
-    required this.backgroundColor,
-    required this.surfaceColor,
-  });
-}
-
-class AppThemeController {
-  static const String _themeKey = 'kawlani_selected_theme_id';
-  static const String _patternKey = 'kawlani_lock_pattern_seq';
-  static const String _patternEnabledKey = 'kawlani_pattern_lock_enabled';
-  static const String _userNameKey = 'kawlani_user_display_name';
-  static const String _darkModeKey = 'kawlani_is_dark_mode';
-
-  static const List<AppThemePreset> presets = [
-    AppThemePreset(
-      id: 'emerald_dark',
-      name: 'Emerald Dark',
-      primaryColor: Color(0xFF10B981),
-      backgroundColor: Color(0xFF0E1211),
-      surfaceColor: Color(0xFF151B19),
-    ),
-    AppThemePreset(
-      id: 'royal_gold',
-      name: 'Royal Gold',
-      primaryColor: Color(0xFFEAB308),
-      backgroundColor: Color(0xFF12100B),
-      surfaceColor: Color(0xFF1C1810),
-    ),
-    AppThemePreset(
-      id: 'sapphire_night',
-      name: 'Midnight Sapphire',
-      primaryColor: Color(0xFF38BDF8),
-      backgroundColor: Color(0xFF0B111A),
-      surfaceColor: Color(0xFF121B29),
-    ),
-    AppThemePreset(
-      id: 'crimson_velvet',
-      name: 'Crimson Velvet',
-      primaryColor: Color(0xFFF43F5E),
-      backgroundColor: Color(0xFF140C0F),
-      surfaceColor: Color(0xFF201217),
-    ),
-  ];
-
-  static final ValueNotifier<AppThemePreset> activeTheme =
-      ValueNotifier<AppThemePreset>(presets.first);
-
-  static final ValueNotifier<String> userName = ValueNotifier<String>('');
-
-  static final ValueNotifier<bool> isDarkMode = ValueNotifier<bool>(true);
-
-  static Color get effectiveBackground => isDarkMode.value
-      ? activeTheme.value.backgroundColor
-      : const Color(0xFFF3F5F7);
-
-  static Color get effectiveSurface =>
-      isDarkMode.value ? activeTheme.value.surfaceColor : Colors.white;
-
-  static Color get effectiveText =>
-      isDarkMode.value ? Colors.white : const Color(0xFF111827);
-
-  static Color get effectiveSubText =>
-      isDarkMode.value ? Colors.white70 : const Color(0xFF4B5563);
-
-  static Future<void> toggleDarkMode() async {
-    isDarkMode.value = !isDarkMode.value;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_darkModeKey, isDarkMode.value);
-    } catch (_) {}
-  }
-
-  static Future<void> loadSavedTheme() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final savedId = prefs.getString(_themeKey);
-      if (savedId != null) {
-        final match = presets.where((p) => p.id == savedId);
-        if (match.isNotEmpty) {
-          activeTheme.value = match.first;
-        }
-      }
-      userName.value = (prefs.getString(_userNameKey) ?? '').trim();
-      isDarkMode.value = prefs.getBool(_darkModeKey) ?? true;
-    } catch (e, st) {
-      globalCrashNotifier.value = 'LOAD SETTINGS ERROR:\n$e\n\n$st';
-    }
-  }
-
-  static Future<void> setUserName(String name) async {
-    try {
-      final cleaned = name.trim();
-      userName.value = cleaned;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_userNameKey, cleaned);
-    } catch (e, st) {
-      globalCrashNotifier.value = 'SAVE USER NAME ERROR:\n$e\n\n$st';
-    }
-  }
-
-  static Future<void> setTheme(AppThemePreset preset) async {
-    try {
-      activeTheme.value = preset;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_themeKey, preset.id);
-    } catch (e, st) {
-      globalCrashNotifier.value = 'SAVE THEME ERROR:\n$e\n\n$st';
-    }
-  }
-
-  static Future<bool> isPatternEnabled() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      return prefs.getBool(_patternEnabledKey) ?? false;
-    } catch (e, st) {
-      globalCrashNotifier.value = 'READ PATTERN STATE ERROR:\n$e\n\n$st';
-      return false;
-    }
-  }
-
-  static Future<String?> getSavedPattern() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      return prefs.getString(_patternKey);
-    } catch (e, st) {
-      globalCrashNotifier.value = 'READ PATTERN ERROR:\n$e\n\n$st';
-      return null;
-    }
-  }
-
-  static Future<void> savePattern(String sequence) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_patternKey, sequence);
-      await prefs.setBool(_patternEnabledKey, true);
-    } catch (e, st) {
-      globalCrashNotifier.value = 'SAVE PATTERN ERROR:\n$e\n\n$st';
-    }
-  }
-
-  static Future<void> disablePattern() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_patternEnabledKey, false);
-    } catch (e, st) {
-      globalCrashNotifier.value = 'DISABLE PATTERN ERROR:\n$e\n\n$st';
-    }
-  }
-}
+import '../../core/services/app_lock_service.dart';
+import '../../core/services/app_update_service.dart';
+import '../../core/theme/app_theme.dart';
+import '../../main.dart';
+import '../../widgets/pattern_lock_pad.dart';
+import 'theme_preview_card.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -322,7 +163,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         });
                         return;
                       }
-                      final seq = pointsToSeq(dots);
+                      final seq = dots.join('-');
                       if (firstPattern == null) {
                         setDialogState(() {
                           firstPattern = seq;
@@ -337,7 +178,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         });
                       } else {
                         await AppThemeController.savePattern(seq);
-                        if (!ctx.mounted) return;
+                        if (!ctx.mounted || !mounted) return;
                         setState(() => _isPatternLocked = true);
                         Navigator.pop(ctx);
                         ScaffoldMessenger.of(context).showSnackBar(
@@ -359,265 +200,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           },
         );
       },
-    );
-  }
-
-  String pointsToSeq(List<int> dots) => dots.join('-');
-
-  /// بطاقة معاينة حية تحاكي واجهة التطبيق الرئيسية لكل ثيم
-  Widget _buildThemeHomeSimulatorCard({
-    required AppThemePreset preset,
-    required bool isSelected,
-    required bool isDark,
-    required VoidCallback onTap,
-  }) {
-    final simBg = isDark ? preset.backgroundColor : const Color(0xFFF3F5F7);
-    final simSurface = isDark ? preset.surfaceColor : Colors.white;
-    final simText = isDark ? Colors.white : const Color(0xFF111827);
-    final simSubText = isDark ? Colors.white60 : const Color(0xFF6B7280);
-    final accent = preset.primaryColor;
-
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOut,
-        decoration: BoxDecoration(
-          color: simBg,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: isSelected
-                ? accent
-                : (isDark
-                    ? Colors.white.withValues(alpha: 0.14)
-                    : Colors.black.withValues(alpha: 0.12)),
-            width: isSelected ? 2.2 : 1.0,
-          ),
-          boxShadow: isSelected
-              ? [
-                  BoxShadow(
-                    color: accent.withValues(alpha: 0.28),
-                    blurRadius: 12,
-                    offset: const Offset(0, 4),
-                  ),
-                ]
-              : null,
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // 1. محاكاة شريط التطبيق العلوي (AppBar)
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                color: simBg,
-                child: Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(3),
-                      decoration: BoxDecoration(
-                        color: accent,
-                        borderRadius: BorderRadius.circular(5),
-                      ),
-                      child: const Icon(
-                        Icons.play_arrow_rounded,
-                        color: Colors.black,
-                        size: 11,
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      'KAWLANI',
-                      style: TextStyle(
-                        color: simText,
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 0.6,
-                      ),
-                    ),
-                    const Spacer(),
-                    if (isSelected)
-                      Icon(Icons.check_circle_rounded, color: accent, size: 16)
-                    else
-                      Icon(Icons.radio_button_unchecked_rounded,
-                          color: simSubText, size: 15),
-                  ],
-                ),
-              ),
-
-              // 2. محاكاة شريط الترحيب الذكي وبطاقة الفيديو في الرئيسية
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      // محاكاة بانر الترحيب المتدرج
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 6),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                              color: accent.withValues(alpha: 0.45), width: 0.8),
-                          gradient: LinearGradient(
-                            begin: Alignment.centerRight,
-                            end: Alignment.centerLeft,
-                            colors: [
-                              accent.withValues(alpha: 0.22),
-                              simSurface,
-                            ],
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 18,
-                              height: 18,
-                              decoration: BoxDecoration(
-                                color: accent.withValues(alpha: 0.2),
-                                borderRadius: BorderRadius.circular(5),
-                              ),
-                              child: Icon(Icons.auto_awesome_rounded,
-                                  color: accent, size: 11),
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Container(
-                                    height: 5,
-                                    width: 58,
-                                    decoration: BoxDecoration(
-                                      color: simText.withValues(alpha: 0.85),
-                                      borderRadius: BorderRadius.circular(3),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Container(
-                                    height: 4,
-                                    width: 40,
-                                    decoration: BoxDecoration(
-                                      color: simSubText.withValues(alpha: 0.5),
-                                      borderRadius: BorderRadius.circular(3),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 7),
-                      // محاكاة بطاقة مجلد / فيديو مع شريط التقدم
-                      Container(
-                        padding: const EdgeInsets.all(6),
-                        decoration: BoxDecoration(
-                          color: simSurface,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: accent.withValues(alpha: 0.18),
-                            width: 0.8,
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 24,
-                              height: 20,
-                              decoration: BoxDecoration(
-                                color: accent.withValues(alpha: 0.18),
-                                borderRadius: BorderRadius.circular(5),
-                              ),
-                              child: Icon(Icons.folder_rounded,
-                                  color: accent, size: 13),
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Container(
-                                    height: 5,
-                                    width: 50,
-                                    decoration: BoxDecoration(
-                                      color: simText.withValues(alpha: 0.8),
-                                      borderRadius: BorderRadius.circular(3),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(3),
-                                    child: LinearProgressIndicator(
-                                      value: 0.65,
-                                      minHeight: 3,
-                                      backgroundColor:
-                                          simSubText.withValues(alpha: 0.2),
-                                      valueColor:
-                                          AlwaysStoppedAnimation<Color>(accent),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-
-              // 3. شريط اسم الثيم السفلي (يحاكي شريط التنقل السفلي)
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                decoration: BoxDecoration(
-                  color: simSurface,
-                  border: Border(
-                    top: BorderSide(
-                      color: accent.withValues(alpha: 0.22),
-                      width: 0.8,
-                    ),
-                  ),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        preset.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: isSelected ? accent : simText,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 11.5,
-                        ),
-                      ),
-                    ),
-                    Container(
-                      width: 12,
-                      height: 12,
-                      decoration: BoxDecoration(
-                        color: accent,
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: simText.withValues(alpha: 0.3),
-                          width: 1,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 
@@ -776,7 +358,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           itemBuilder: (context, index) {
             final preset = AppThemeController.presets[index];
             final selected = preset.id == theme.id;
-            return _buildThemeHomeSimulatorCard(
+            return ThemeHomeSimulatorCard(
               preset: preset,
               isSelected: selected,
               isDark: isDark,
@@ -890,7 +472,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           child: ListTile(
             leading: Icon(Icons.memory_rounded, color: accent),
-            title: Text('Media3 ExoPlayer SurfaceView (HW+)',
+            title: Text('Media3 ExoPlayer SurfaceView (HW / HW+ / SW)',
                 style:
                     TextStyle(color: textColor, fontWeight: FontWeight.w600)),
             subtitle: Text(

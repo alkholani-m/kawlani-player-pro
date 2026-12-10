@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,15 +6,20 @@ import 'package:path_provider/path_provider.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:photo_manager_image_provider/photo_manager_image_provider.dart';
 import 'package:provider/provider.dart';
-import '../core/services/app_update_service.dart';
-import '../main.dart';
-import '../providers/media_provider.dart';
-import '../widgets/kawlani_fast_scrollbar.dart';
-import '../widgets/kawlani_snake_widgets.dart';
-import 'audio_player_screen.dart';
-import 'folder_videos_screen.dart';
-import 'player_screen.dart';
-import 'settings_screen.dart';
+import '../../core/services/app_update_service.dart';
+import '../../core/theme/app_theme.dart';
+import '../../main.dart';
+import '../../models/media_models.dart';
+import '../../providers/media_provider.dart';
+import '../../widgets/kawlani_fast_scrollbar.dart';
+import '../../widgets/kawlani_snake_widgets.dart';
+import '../audio/audio_player_screen.dart';
+import '../folder/folder_videos_screen.dart';
+import '../player/player_screen.dart';
+import '../settings/settings_screen.dart';
+import 'file_explorer_sheet.dart';
+import 'mini_audio_bar.dart';
+import 'smart_greeting_banner.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -173,146 +178,6 @@ class _HomeScreenState extends State<HomeScreen> {
       FolderCategory.movies => Icons.movie_filter_rounded,
       FolderCategory.standard => Icons.folder_rounded,
     };
-  }
-
-  bool _isNearPrayerTime(DateTime now) {
-    final totalMinutes = now.hour * 60 + now.minute;
-    const prayerWindows = <(int, int)>[
-      (4 * 60 + 40, 5 * 60 + 25),
-      (11 * 60 + 50, 12 * 60 + 35),
-      (15 * 60 + 10, 15 * 60 + 50),
-      (17 * 60 + 40, 18 * 60 + 20),
-      (19 * 60 + 0, 19 * 60 + 45),
-    ];
-    for (final window in prayerWindows) {
-      if (totalMinutes >= window.$1 && totalMinutes <= window.$2) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  Widget _buildSmartGreetingBanner(Color accent, Color cardColor) {
-    final textColor = AppThemeController.effectiveText;
-    final subTextColor = AppThemeController.effectiveSubText;
-
-    return ValueListenableBuilder<String>(
-      valueListenable: AppThemeController.userName,
-      builder: (context, savedName, _) {
-        return ValueListenableBuilder<int>(
-          valueListenable: _motivationTick,
-          builder: (context, tick, _) {
-            final now = DateTime.now();
-            final hasName = savedName.isNotEmpty;
-            final callName = hasName ? ' يا $savedName' : '';
-            final directName = hasName ? ' $savedName' : '';
-
-            final quotes = <String>[
-              'الإتقان في العمل هو البصمة التي تبقى بعدك',
-              'الخطوة التي تبدأها اليوم تصنع الفارق غداً',
-              'استثمر وقتك بذكاء، فالنجاح يصنعه الاستمرار',
-              'اجعل كل يوم خطوة أقرب نحو طموحك الكبير',
-            ];
-            final activeQuote = quotes[tick % quotes.length];
-
-            late final String headline;
-            late final String subline;
-            late final IconData icon;
-
-            final totalMinutes = now.hour * 60 + now.minute;
-            final isAfterMidnight =
-                totalMinutes >= 0 && totalMinutes < (4 * 60 + 40);
-            final isMorning = now.hour >= 5 && now.hour < 12;
-            final isFridayDaytime =
-                now.weekday == DateTime.friday && now.hour >= 6 && now.hour < 18;
-
-            if (_isNearPrayerTime(now)) {
-              headline = 'لا يلهيك المشغل عن الصلاة$callName';
-              subline = 'حان الآن موعد الصلاة، بادر إليها في وقتها';
-              icon = Icons.mosque_rounded;
-            } else if (isAfterMidnight) {
-              headline = 'قم نم لتصبح ناجحاً$callName';
-              subline = 'الراحة المبكرة سر النشاط والإنجاز غداً';
-              icon = Icons.bedtime_rounded;
-            } else if (isFridayDaytime) {
-              headline = 'جمعة مباركة$callName';
-              subline = activeQuote;
-              icon = Icons.auto_awesome_rounded;
-            } else if (isMorning) {
-              headline = 'صباح الهمّة والإنجاز$directName';
-              subline = activeQuote;
-              icon = Icons.wb_sunny_rounded;
-            } else {
-              headline = 'مساء الهمّة والإنجاز$directName';
-              subline = activeQuote;
-              icon = Icons.nights_stay_rounded;
-            }
-
-            return Container(
-              margin: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-              decoration: BoxDecoration(
-                color: cardColor,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: accent.withValues(alpha: 0.35)),
-                gradient: LinearGradient(
-                  begin: Alignment.centerRight,
-                  end: Alignment.centerLeft,
-                  colors: [
-                    accent.withValues(alpha: 0.14),
-                    cardColor,
-                  ],
-                ),
-              ),
-              child: Directionality(
-                textDirection: TextDirection.rtl,
-                child: Row(
-                  children: [
-                    Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        color: accent.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(11),
-                      ),
-                      child: Icon(icon, color: accent, size: 20),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            headline,
-                            style: TextStyle(
-                              color: textColor,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13.5,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 350),
-                            child: Text(
-                              subline,
-                              key: ValueKey<String>(subline),
-                              style: TextStyle(
-                                color: subTextColor,
-                                fontSize: 11.5,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
-    );
   }
 
   String _formatDuration(int seconds) {
@@ -639,18 +504,17 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (confirmed == true) {
       final ok = await provider.deleteMediaAssets(targets);
-      if (mounted) {
-        _exitSelectionMode();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: ok ? accent : Colors.redAccent,
-            content: Text(
-              ok ? 'Deleted successfully' : 'Failed to delete some files',
-              style: const TextStyle(color: Colors.black),
-            ),
+      if (!context.mounted) return;
+      _exitSelectionMode();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: ok ? accent : Colors.redAccent,
+          content: Text(
+            ok ? 'Deleted successfully' : 'Failed to delete some files',
+            style: const TextStyle(color: Colors.black),
           ),
-        );
-      }
+        ),
+      );
     }
   }
 
@@ -1038,154 +902,12 @@ class _HomeScreenState extends State<HomeScreen> {
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
         ),
-        builder: (ctx) => _DeviceFileExplorerView(initialDir: roots.first),
+        builder: (ctx) => DeviceFileExplorerView(initialDir: roots.first),
       );
     } catch (_) {}
   }
 
-  Widget _buildBottomMiniAudioBar(
-    MediaProvider provider,
-    Color accent,
-    Color cardColor,
-    Color textColor,
-    Color subTextColor,
-  ) {
-    final thumbBytes = provider.thumbnailCache[provider.bgCurrentMediaId];
-    final modeIcon = provider.bgLooping
-        ? Icons.repeat_one_rounded
-        : (provider.bgAutoContinue
-            ? Icons.repeat_rounded
-            : Icons.stop_circle_outlined);
-    final modeTooltip = provider.bgLooping
-        ? 'Repeat Current'
-        : (provider.bgAutoContinue ? 'Auto Next' : 'Stop After Current');
-
-    return InkWell(
-      onTap: () {
-        final queueItems = provider.bgQueue
-            .map(
-              (q) => PlayerQueueItem(
-                id: q.id,
-                title: q.title,
-                filePath: q.filePath,
-                asset: q.asset,
-              ),
-            )
-            .toList();
-        Navigator.push(
-          context,
-          _smoothFadeRoute(
-            AudioPlayerScreen(
-              filePath: provider.bgCurrentPath,
-              title: provider.bgCurrentTitle,
-              mediaId: provider.bgCurrentMediaId,
-              playlist: queueItems,
-              initialIndex: provider.bgCurrentIndex,
-              initialThumbnail: thumbBytes,
-            ),
-          ),
-        );
-      },
-      child: Container(
-        height: 62,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        decoration: BoxDecoration(
-          color: cardColor,
-          border: Border(
-            top: BorderSide(color: accent.withValues(alpha: 0.45), width: 1.1),
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.25),
-              blurRadius: 8,
-              offset: const Offset(0, -2),
-            ),
-          ],
-        ),
-        child: Row(
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: Container(
-                width: 44,
-                height: 44,
-                color: accent.withValues(alpha: 0.16),
-                child: thumbBytes != null
-                    ? Image.memory(thumbBytes, fit: BoxFit.cover)
-                    : Icon(Icons.headphones_rounded, color: accent, size: 22),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    provider.bgCurrentTitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: textColor,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 12.5,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    modeTooltip,
-                    style: TextStyle(
-                      color: accent,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            IconButton(
-              visualDensity: VisualDensity.compact,
-              tooltip: 'Previous',
-              icon: Icon(Icons.skip_previous_rounded, color: textColor, size: 22),
-              onPressed: provider.playBgPrevious,
-            ),
-            IconButton(
-              visualDensity: VisualDensity.compact,
-              tooltip: provider.isBgAudioPlaying ? 'Pause' : 'Play',
-              icon: Icon(
-                provider.isBgAudioPlaying
-                    ? Icons.pause_circle_filled_rounded
-                    : Icons.play_circle_fill_rounded,
-                color: accent,
-                size: 30,
-              ),
-              onPressed: provider.toggleBgPlayPause,
-            ),
-            IconButton(
-              visualDensity: VisualDensity.compact,
-              tooltip: 'Next',
-              icon: Icon(Icons.skip_next_rounded, color: textColor, size: 22),
-              onPressed: provider.playBgNext,
-            ),
-            IconButton(
-              visualDensity: VisualDensity.compact,
-              tooltip: modeTooltip,
-              icon: Icon(modeIcon, color: accent, size: 20),
-              onPressed: provider.cycleBgPlaybackMode,
-            ),
-            IconButton(
-              visualDensity: VisualDensity.compact,
-              tooltip: 'Close',
-              icon: Icon(Icons.close_rounded, color: subTextColor, size: 19),
-              onPressed: provider.stopIndependentBackgroundAudio,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
- Widget _buildAppBarTitle(
+  Widget _buildAppBarTitle(
       Color accent, Color textColor, Color subTextColor) {
     final String mainLabel = switch (_currentTab) {
       1 => 'VIDEOS',
@@ -1268,6 +990,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ],
     );
   }
+
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<MediaProvider>();
@@ -1393,13 +1116,7 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             Expanded(child: _buildBody(provider, accent, cardColor)),
             if (provider.bgAudioActive)
-              _buildBottomMiniAudioBar(
-                provider,
-                accent,
-                cardColor,
-                textColor,
-                subTextColor,
-              ),
+              BottomMiniAudioBar(provider: provider),
           ],
         ),
         floatingActionButton:
@@ -1544,7 +1261,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 fit: BoxFit.cover,
                 gaplessPlayback: true,
               )
-            else if (entity != null)
+            else if (entity != null && entity.type == AssetType.video)
               Image(
                 image: AssetEntityImageProvider(
                   entity,
@@ -1723,11 +1440,14 @@ class _HomeScreenState extends State<HomeScreen> {
         onRefresh: provider.loadMedia,
         child: ListView(
           controller: _foldersScrollController,
-          cacheExtent: 600,
           padding: const EdgeInsets.only(bottom: 84, right: 16),
           children: [
             if (provider.searchQuery.trim().isEmpty)
-              _buildSmartGreetingBanner(accent, cardColor),
+              SmartGreetingBanner(
+                accent: accent,
+                cardColor: cardColor,
+                motivationTick: _motivationTick,
+              ),
             if (matchingVideos.isNotEmpty) ...[
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
@@ -2173,7 +1893,6 @@ class _HomeScreenState extends State<HomeScreen> {
         },
         child: ListView.builder(
           controller: _videosScrollController,
-          cacheExtent: 650,
           padding: const EdgeInsets.only(top: 4, bottom: 84, right: 16),
           itemCount: videos.length + (provider.hasMoreVideos ? 1 : 0),
           itemBuilder: (context, index) {
@@ -2337,7 +2056,6 @@ class _HomeScreenState extends State<HomeScreen> {
       totalItems: audios.length,
       child: ListView.builder(
         controller: _musicScrollController,
-        cacheExtent: 600,
         padding: const EdgeInsets.only(top: 4, bottom: 84, right: 16),
         itemCount: audios.length,
         itemBuilder: (context, index) {
@@ -2412,199 +2130,6 @@ class _HomeScreenState extends State<HomeScreen> {
           );
         },
       ),
-    );
-  }
-}
-
-class _DeviceFileExplorerView extends StatefulWidget {
-  final Directory initialDir;
-  const _DeviceFileExplorerView({required this.initialDir});
-
-  @override
-  State<_DeviceFileExplorerView> createState() =>
-      _DeviceFileExplorerViewState();
-}
-
-class _DeviceFileExplorerViewState extends State<_DeviceFileExplorerView> {
-  late Directory _currentDir;
-  List<FileSystemEntity> _entries = [];
-  String? _explorerError;
-  bool _loading = true;
-
-  static const _mediaExtensions = {
-    '.mp4',
-    '.mkv',
-    '.avi',
-    '.mov',
-    '.webm',
-    '.3gp',
-    '.m4v',
-    '.mp3',
-    '.m4a',
-    '.wav',
-    '.aac',
-    '.ogg',
-    '.flac',
-  };
-
-  @override
-  void initState() {
-    super.initState();
-    _currentDir = widget.initialDir;
-    _loadDirectory(_currentDir);
-  }
-
-  bool _isMediaFile(String path) {
-    final lower = path.toLowerCase();
-    return _mediaExtensions.any((ext) => lower.endsWith(ext));
-  }
-
-  Future<void> _loadDirectory(Directory dir) async {
-    setState(() {
-      _loading = true;
-      _explorerError = null;
-      _currentDir = dir;
-    });
-
-    try {
-      final list = await dir.list(followLinks: false).toList();
-      final filtered = list.where((e) {
-        if (e is Directory) return true;
-        if (e is File) return _isMediaFile(e.path);
-        return false;
-      }).toList();
-
-      filtered.sort((a, b) {
-        if (a is Directory && b is File) return -1;
-        if (a is File && b is Directory) return 1;
-        return a.path.toLowerCase().compareTo(b.path.toLowerCase());
-      });
-
-      if (mounted) {
-        setState(() {
-          _entries = filtered;
-          _loading = false;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _explorerError = 'DIRECTORY READ ERROR (${dir.path}):\n$e';
-          _loading = false;
-        });
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final accent = AppThemeController.activeTheme.value.primaryColor;
-    final textColor = AppThemeController.effectiveText;
-    return DraggableScrollableSheet(
-      initialChildSize: 0.82,
-      minChildSize: 0.45,
-      maxChildSize: 0.95,
-      expand: false,
-      builder: (ctx, scrollController) {
-        return Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 12, 8),
-              child: Row(
-                children: [
-                  IconButton(
-                    icon: Icon(Icons.arrow_upward_rounded, color: accent),
-                    onPressed: () {
-                      final parent = _currentDir.parent;
-                      if (parent.path != _currentDir.path) {
-                        _loadDirectory(parent);
-                      }
-                    },
-                  ),
-                  Expanded(
-                    child: Text(
-                      _currentDir.path,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: textColor,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    icon: Icon(Icons.close_rounded, color: textColor),
-                    onPressed: () => Navigator.pop(ctx),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            Expanded(
-              child: _loading
-                  ? const Center(child: KawlaniSnakeLoader(size: 46))
-                  : _explorerError != null
-                      ? Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: SelectableText(
-                            _explorerError!,
-                            style: const TextStyle(
-                                color: Colors.redAccent, fontSize: 12),
-                          ),
-                        )
-                      : ListView.separated(
-                          controller: scrollController,
-                          padding: const EdgeInsets.all(12),
-                          itemCount: _entries.length,
-                          separatorBuilder: (_, __) =>
-                              const SizedBox(height: 6),
-                          itemBuilder: (_, idx) {
-                            final entity = _entries[idx];
-                            final name =
-                                entity.path.split(Platform.pathSeparator).last;
-                            if (entity is Directory) {
-                              return ListTile(
-                                shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(10)),
-                                leading:
-                                    Icon(Icons.folder_rounded, color: accent),
-                                title: Text(name,
-                                    style: TextStyle(color: textColor)),
-                                trailing: const Icon(
-                                    Icons.chevron_right_rounded,
-                                    color: Colors.grey),
-                                onTap: () => _loadDirectory(entity),
-                              );
-                            }
-                            return ListTile(
-                              shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10)),
-                              leading: const Icon(
-                                  Icons.play_circle_fill_rounded,
-                                  color: Color(0xFFEAB308)),
-                              title: Text(name,
-                                  style: TextStyle(color: textColor)),
-                              onTap: () {
-                                Navigator.pop(ctx);
-                                Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder: (_) => PlayerScreen(
-                                      filePath: entity.path,
-                                      title: name,
-                                      mediaId: entity.path,
-                                    ),
-                                  ),
-                                );
-                              },
-                            );
-                          },
-                        ),
-            ),
-          ],
-        );
-      },
     );
   }
 }

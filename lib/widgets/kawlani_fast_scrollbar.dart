@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import '../screens/settings_screen.dart';
+import '../core/theme/app_theme.dart';
+import 'kawlani_snake_widgets.dart';
 
 class KawlaniFastScrollbar extends StatefulWidget {
   final ScrollController controller;
@@ -26,7 +27,7 @@ class _KawlaniFastScrollbarState extends State<KawlaniFastScrollbar> {
   bool _isVisible = false;
   Timer? _hideTimer;
 
-  static const double _thumbHeight = 52.0;
+  static const double _thumbHeight = 58.0;
   static const double _thumbWidth = 26.0;
 
   @override
@@ -159,48 +160,20 @@ class _KawlaniFastScrollbarState extends State<KawlaniFastScrollbar> {
                       Positioned(
                         right: 2,
                         top: thumbTop,
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 100),
-                          width: _isDragging ? _thumbWidth + 4 : _thumbWidth,
+                        child: KawlaniViperScrollHandle(
+                          width: _isDragging ? _thumbWidth + 3 : _thumbWidth,
                           height: _thumbHeight,
-                          decoration: BoxDecoration(
-                            color: _isDragging
-                                ? accent
-                                : accent.withValues(alpha: 0.88),
-                            borderRadius: BorderRadius.circular(14),
-                            boxShadow: const [
-                              BoxShadow(
-                                color: Colors.black45,
-                                blurRadius: 6,
-                                offset: Offset(0, 2),
-                              ),
-                            ],
-                          ),
-                          child: const Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(
-                                Icons.keyboard_arrow_up_rounded,
-                                color: Colors.black,
-                                size: 17,
-                              ),
-                              Icon(
-                                Icons.keyboard_arrow_down_rounded,
-                                color: Colors.black,
-                                size: 17,
-                              ),
-                            ],
-                          ),
+                          isDragging: _isDragging,
                         ),
                       ),
                       if (_isDragging)
                         Positioned(
-                          right: 42,
-                          top: (thumbTop + 6).clamp(
+                          right: 40,
+                          top: (thumbTop + 10).clamp(
                               8.0, (trackHeight - 42).clamp(8.0, trackHeight)),
                           child: Container(
                             padding: const EdgeInsets.symmetric(
-                                horizontal: 12, vertical: 7),
+                                horizontal: 12, vertical: 6),
                             decoration: BoxDecoration(
                               color: cardColor,
                               borderRadius: BorderRadius.circular(10),

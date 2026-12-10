@@ -1,12 +1,11 @@
 import 'dart:async';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import '../providers/media_provider.dart';
-import '../widgets/kawlani_snake_widgets.dart';
-import 'player_screen.dart';
-import 'settings_screen.dart';
+import '../../core/theme/app_theme.dart';
+import '../../models/media_models.dart';
+import '../../providers/media_provider.dart';
+import '../../widgets/kawlani_snake_widgets.dart';
 
 class AudioPlayerScreen extends StatefulWidget {
   final String filePath;
@@ -37,6 +36,8 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
       MethodChannel('com.alkawlani.kawlani_player/background_audio');
   static const _exoChannel =
       MethodChannel('com.alkawlani.kawlani_player/exo_player');
+  static const _volumeChannel =
+      MethodChannel('com.alkawlani.kawlani_player/system_volume');
 
   MediaProvider? _mediaProvider;
   late List<PlayerQueueItem> _queue;
@@ -51,6 +52,12 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
   bool _autoContinueNext = true;
   bool _backgroundAudioActive = true;
   double _playbackSpeed = 1.0;
+
+  double _volumeBoostPercent = 100.0;
+  double _preMuteVolume = 100.0;
+  bool _isMuted = false;
+  DateTime _lastNativeVolumeDispatch = DateTime.fromMillisecondsSinceEpoch(0);
+
   bool _isDisposed = false;
   bool _isExiting = false;
   Timer? _saveTimer;
@@ -108,6 +115,8 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
 
     _exoChannel.setMethodCallHandler(_handleExoEvents);
     _bgAudioChannel.setMethodCallHandler(_handleNotificationCommand);
+    _volumeChannel.setMethodCallHandler(_handleNativeVolumeEvent);
+    _syncInitialSystemVolume();
 
     _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (!_isDisposed && !_isExiting && _isPlaying) {
@@ -118,6 +127,89 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _openCurrentAudio(overrideResumeMs: widget.initialPositionMs);
     });
+  }
+
+  Future<void> _syncInitialSystemVolume() async {
+    try {
+      final sysVol =
+          await _volumeChannel.invokeMethod<double>('getSystemVolume');
+      if (sysVol != null && mounted && !_isDisposed) {
+        setState(() {
+          _volumeBoostPercent = sysVol;
+          _isMuted = sysVol <= 0.5;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<dynamic> _handleNativeVolumeEvent(MethodCall call) async {
+    if (!mounted || _isDisposed) return;
+    if (call.method == 'onSystemVolumeChanged') {
+      final sysPercent = (call.arguments as num?)?.toDouble() ?? 100.0;
+      if (_volumeBoostPercent > 100.0 && sysPercent >= 99.0) {
+        return;
+      }
+      setState(() {
+        _volumeBoostPercent = sysPercent;
+        _isMuted = sysPercent <= 0.5;
+      });
+      await _exoChannel.invokeMethod('setVolumeBoost', 100.0);
+    }
+  }
+
+  void _onTubeVolumeDragged(double percent) {
+    final clamped = percent.clamp(0.0, 130.0);
+    setState(() {
+      _volumeBoostPercent = clamped;
+      _isMuted = clamped <= 0.5;
+    });
+
+    final now = DateTime.now();
+    if (now.difference(_lastNativeVolumeDispatch).inMilliseconds >= 28) {
+      _lastNativeVolumeDispatch = now;
+      _applyUnifiedVolume(clamped);
+    }
+  }
+
+  Future<void> _applyUnifiedVolume(double percent) async {
+    final clamped = percent.clamp(0.0, 130.0);
+    if (clamped <= 100.0) {
+      await _volumeChannel.invokeMethod('setSystemVolume', {
+        'percent': clamped,
+      });
+      await _exoChannel.invokeMethod('setVolumeBoost', 100.0);
+    } else {
+      await _volumeChannel.invokeMethod('setSystemVolume', {
+        'percent': 100.0,
+      });
+      await _exoChannel.invokeMethod('setVolumeBoost', clamped);
+    }
+  }
+
+  Future<void> _toggleMuteInstant() async {
+    if (_isDisposed) return;
+    try {
+      if (!_isMuted) {
+        _preMuteVolume =
+            _volumeBoostPercent > 5.0 ? _volumeBoostPercent : 70.0;
+        await _applyUnifiedVolume(0.0);
+        if (mounted) {
+          setState(() {
+            _isMuted = true;
+            _volumeBoostPercent = 0.0;
+          });
+        }
+      } else {
+        final restore = _preMuteVolume > 5.0 ? _preMuteVolume : 70.0;
+        await _applyUnifiedVolume(restore);
+        if (mounted) {
+          setState(() {
+            _isMuted = false;
+            _volumeBoostPercent = restore;
+          });
+        }
+      }
+    } catch (_) {}
   }
 
   Future<dynamic> _handleExoEvents(MethodCall call) async {
@@ -143,27 +235,32 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
         }
         break;
       case 'onExoCompleted':
+        _saveAudioProgress(resetToStart: true);
         if (_isLooping) {
           await _exoChannel.invokeMethod('seekTo', 0);
           await _exoChannel.invokeMethod('play');
         } else if (_autoContinueNext && _hasNext) {
           await _playIndex((_currentIndex + 1) % _queue.length);
         } else {
-          setState(() => _isPlaying = false);
+          setState(() {
+            _positionMs = 0;
+            _isPlaying = false;
+          });
         }
         break;
     }
   }
 
-  void _saveAudioProgress() {
+  void _saveAudioProgress({bool resetToStart = false}) {
     if (_isDisposed || _mediaProvider == null || _activePath.isEmpty) return;
-    if (_durationMs > 0 && _positionMs > 0) {
+    if (_durationMs > 0) {
+      final isNearEnd = _positionMs >= (_durationMs - 1500);
       _mediaProvider!.saveWatchProgress(
         RecentVideoItem(
           id: _currentId,
           title: _currentTitle,
           path: _activePath,
-          positionMs: _positionMs,
+          positionMs: (resetToStart || isNearEnd) ? 0 : _positionMs,
           durationMs: _durationMs,
         ),
       );
@@ -219,7 +316,8 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
       await _mediaProvider!.stopIndependentBackgroundAudio();
     }
     final item = _queue[_currentIndex];
-    final path = await item.resolvePath(_mediaProvider);
+    final path =
+        await item.resolvePath(_mediaProvider?.resolveEntityPathFast);
     if (path == null || path.isEmpty || _isDisposed) return;
     _activePath = path;
 
@@ -235,13 +333,16 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
       });
     }
 
-    final resumeMs = overrideResumeMs > 1500
+    final rawSaved = overrideResumeMs > 1500
         ? overrideResumeMs
         : (_mediaProvider?.getSavedPositionMs(
               _activePath,
               mediaId: _currentId,
             ) ??
             0);
+    final resumeMs = (_durationMs > 0 && rawSaved >= _durationMs - 1500)
+        ? 0
+        : rawSaved;
 
     await _exoChannel.invokeMethod('setPlaylistAndPlay', {
       'paths': [_activePath],
@@ -250,6 +351,8 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
     });
     await _exoChannel.invokeMethod('setSpeed', _playbackSpeed);
     await _exoChannel.invokeMethod('setRepeatOne', _isLooping);
+    await _exoChannel.invokeMethod(
+        'setVolumeBoost', _isMuted ? 0.0 : _volumeBoostPercent);
     await _exoChannel.invokeMethod('play');
     await _syncNotification(isPlaying: true);
     if (mounted) {
@@ -330,6 +433,7 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
   void dispose() {
     _isDisposed = true;
     _saveTimer?.cancel();
+    _volumeChannel.setMethodCallHandler(null);
     if (_mediaProvider?.bgAudioActive == true) {
       _mediaProvider!.attachBgNotificationHandler();
     } else {
@@ -421,80 +525,109 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
               SafeArea(
                 child: Padding(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                     children: [
-                      Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: surface.withValues(alpha: 0.78),
-                          border: Border.all(
-                            color: accent.withValues(alpha: 0.35),
-                            width: 1.5,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: accent.withValues(alpha: 0.16),
-                              blurRadius: 28,
+                      SizedBox(
+                        width: double.infinity,
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(right: 26),
+                              child: Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: surface.withValues(alpha: 0.78),
+                                  border: Border.all(
+                                    color: accent.withValues(alpha: 0.35),
+                                    width: 1.5,
+                                  ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: accent.withValues(alpha: 0.16),
+                                      blurRadius: 28,
+                                    ),
+                                  ],
+                                ),
+                                child: KawlaniSnakeAudioDisc(
+                                  isPlaying: _isPlaying,
+                                  title: _currentTitle,
+                                  volumePercent: _volumeBoostPercent,
+                                  isMuted: _isMuted,
+                                ),
+                              ),
+                            ),
+                            Positioned(
+                              right: 0,
+                              child: KawlaniInteractiveVolumeTube(
+                                volumePercent: _volumeBoostPercent,
+                                isMuted: _isMuted,
+                                onVolumeChanged: _onTubeVolumeDragged,
+                                onToggleMute: _toggleMuteInstant,
+                              ),
                             ),
                           ],
                         ),
-                        child: KawlaniSnakeAudioDisc(
-                          isPlaying: _isPlaying,
-                          title: _currentTitle,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: Column(
+                          children: [
+                            Text(
+                              _currentTitle,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: textColor,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 18,
+                                shadows: const [
+                                  Shadow(color: Colors.black87, blurRadius: 8),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Track ${_currentIndex + 1} of ${_queue.length}',
+                              style:
+                                  TextStyle(color: subTextColor, fontSize: 12),
+                            ),
+                          ],
                         ),
                       ),
-                      Column(
-                        children: [
-                          Text(
-                            _currentTitle,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: textColor,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 18,
-                              shadows: const [
-                                Shadow(color: Colors.black87, blurRadius: 8),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: Column(
+                          children: [
+                            KawlaniSnakeSeekBar(
+                              progress: ratio,
+                              isPlaying: _isPlaying,
+                              onSeekRatio: (r) {
+                                if (!_isDisposed && _durationMs > 0) {
+                                  final targetMs = (r * _durationMs).round();
+                                  setState(() => _positionMs = targetMs);
+                                  _exoChannel.invokeMethod('seekTo', targetMs);
+                                }
+                              },
+                            ),
+                            const SizedBox(height: 6),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(_fmt(Duration(milliseconds: _positionMs)),
+                                    style: TextStyle(
+                                        color: subTextColor, fontSize: 12)),
+                                Text(_fmt(Duration(milliseconds: _durationMs)),
+                                    style: TextStyle(
+                                        color: subTextColor, fontSize: 12)),
                               ],
                             ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            'Track ${_currentIndex + 1} of ${_queue.length}',
-                            style: TextStyle(color: subTextColor, fontSize: 12),
-                          ),
-                        ],
-                      ),
-                      Column(
-                        children: [
-                          KawlaniSnakeSeekBar(
-                            progress: ratio,
-                            isPlaying: _isPlaying,
-                            onSeekRatio: (r) {
-                              if (!_isDisposed && _durationMs > 0) {
-                                final targetMs = (r * _durationMs).round();
-                                setState(() => _positionMs = targetMs);
-                                _exoChannel.invokeMethod('seekTo', targetMs);
-                              }
-                            },
-                          ),
-                          const SizedBox(height: 6),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(_fmt(Duration(milliseconds: _positionMs)),
-                                  style: TextStyle(
-                                      color: subTextColor, fontSize: 12)),
-                              Text(_fmt(Duration(milliseconds: _durationMs)),
-                                  style: TextStyle(
-                                      color: subTextColor, fontSize: 12)),
-                            ],
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceEvenly,

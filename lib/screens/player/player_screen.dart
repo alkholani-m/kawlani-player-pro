@@ -1,61 +1,17 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
-import 'package:photo_manager/photo_manager.dart';
 import 'package:provider/provider.dart';
-import '../providers/media_provider.dart';
-import '../widgets/gesture_overlay.dart';
-import '../widgets/kawlani_snake_widgets.dart';
-import 'audio_player_screen.dart';
-import 'settings_screen.dart';
-
-enum PlayerRotationMode { autoRotate, landscape, portrait }
-
-enum VideoFitMode { contain, cover, fill }
-
-class PlayerQueueItem {
-  final String id;
-  final String title;
-  String? filePath;
-  final AssetEntity? asset;
-  final int initialWidth;
-  final int initialHeight;
-
-  PlayerQueueItem({
-    required this.id,
-    required this.title,
-    this.filePath,
-    this.asset,
-    this.initialWidth = 0,
-    this.initialHeight = 0,
-  });
-
-  Future<String?> resolvePath(MediaProvider? provider) async {
-    if (filePath != null && filePath!.isNotEmpty) return filePath;
-    if (asset != null) {
-      if (provider != null) {
-        filePath = await provider.resolveEntityPathFast(asset!);
-      }
-      if (filePath == null || filePath!.isEmpty) {
-        final f = await asset!.file;
-        filePath = f?.path;
-      }
-    }
-    if ((filePath == null || filePath!.isEmpty) && id.isNotEmpty) {
-      try {
-        final entity = await AssetEntity.fromId(id);
-        if (entity != null) {
-          final f = await entity.file;
-          filePath = f?.path;
-        }
-      } catch (_) {}
-    }
-    return filePath;
-  }
-}
+import '../../core/theme/app_theme.dart';
+import '../../models/media_models.dart';
+import '../../providers/media_provider.dart';
+import '../../widgets/gesture_overlay.dart';
+import '../../widgets/kawlani_snake_widgets.dart';
+import '../audio/audio_player_screen.dart';
+import 'player_sheets.dart';
 
 class PlayerScreen extends StatefulWidget {
   final String filePath;
@@ -118,9 +74,13 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _isInPipMode = false;
   bool _isMuted = false;
   bool _isExiting = false;
+  bool _switchingToAudio = false;
   bool _isDisposed = false;
   bool _surfaceTransitioning = false;
   int _switchToken = 0;
+  bool _isBlackoutVeil = false;
+  bool _isCamouflageVeil = false;
+  double _preCamouflageVol = 100.0;
 
   String _decoderMode = 'HW+';
   int? _abLoopStartMs;
@@ -392,7 +352,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     for (final offset in [-1, 1, 2, -2]) {
       if (_isDisposed) return;
       final idx = (_currentIndex + offset + _queue.length) % _queue.length;
-      await _queue[idx].resolvePath(_mediaProvider);
+      await _queue[idx].resolvePath(_mediaProvider?.resolveEntityPathFast);
     }
   }
 
@@ -415,7 +375,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     _saveProgress();
     final nextItem = _queue[index];
 
-    String? resolved = await nextItem.resolvePath(_mediaProvider);
+    String? resolved =
+        await nextItem.resolvePath(_mediaProvider?.resolveEntityPathFast);
     if ((resolved == null || resolved.isEmpty) && nextItem.asset != null) {
       final f = await nextItem.asset!.file;
       resolved = f?.path;
@@ -427,11 +388,6 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (_isDisposed || myToken != _switchToken) return;
     if (resolved == null || resolved.isEmpty) return;
 
-    final prevPortrait = _videoHeight > _videoWidth && _videoWidth > 0;
-    final nextPortrait = nextItem.initialHeight > nextItem.initialWidth &&
-        nextItem.initialWidth > 0;
-    final orientationChanges = prevPortrait != nextPortrait;
-
     setState(() {
       _currentIndex = index;
       _positionMs = 0;
@@ -440,15 +396,11 @@ class _PlayerScreenState extends State<PlayerScreen>
       _playerError = null;
       _abLoopStartMs = null;
       _abLoopEndMs = null;
-      if (orientationChanges) {
-        _surfaceTransitioning = true;
-      }
     });
 
     _activeResolvedPath = resolved;
     final resumeMs = _getCleanResumeMs(resolved, nextItem.id);
 
-    await _exoChannel.invokeMethod('pause');
     await _exoChannel.invokeMethod('setPlaylistAndPlay', {
       'paths': [resolved],
       'startIndex': 0,
@@ -458,15 +410,6 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     await _exoChannel.invokeMethod('setSpeed', _playbackSpeed);
     await _exoChannel.invokeMethod('setRepeatOne', _isLooping);
-    await _exoChannel.invokeMethod('play');
-
-    if (_surfaceTransitioning) {
-      Future<void>.delayed(const Duration(milliseconds: 240), () {
-        if (mounted && !_isDisposed && _surfaceTransitioning) {
-          setState(() => _surfaceTransitioning = false);
-        }
-      });
-    }
 
     _mediaProvider?.markVideoAsSeen(nextItem.id);
     if (_backgroundAudioActive) {
@@ -491,110 +434,16 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
   }
 
-  /// إظهار قائمة اختيار الترميز (HW / HW+ / SW) دون تغيير مباشر قبل الاختيار
-  void _showDecoderOptionsSheet() {
-    final accent = AppThemeController.activeTheme.value.primaryColor;
-    final options = <({String code, String title, String subtitle})>[
-      (
-        code: 'HW+',
-        title: 'HW+ (Hybrid Auto)',
-        subtitle: 'Hardware decoder with automatic fallback (Recommended)',
-      ),
-      (
-        code: 'HW',
-        title: 'HW (Hardware)',
-        subtitle: 'Pure hardware acceleration for low battery usage',
-      ),
-      (
-        code: 'SW',
-        title: 'SW (Software)',
-        subtitle: 'Software decoding for compatibility with rare codecs',
-      ),
-    ];
-
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: AppThemeController.activeTheme.value.surfaceColor,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 18),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Select Decoder Mode',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                ...options.map((opt) {
-                  final selected = _decoderMode == opt.code;
-                  return ListTile(
-                    leading: Icon(
-                      selected
-                          ? Icons.radio_button_checked_rounded
-                          : Icons.radio_button_unchecked_rounded,
-                      color: selected ? accent : Colors.white54,
-                    ),
-                    title: Text(
-                      opt.title,
-                      style: TextStyle(
-                        color: selected ? accent : Colors.white,
-                        fontWeight:
-                            selected ? FontWeight.bold : FontWeight.w600,
-                      ),
-                    ),
-                    subtitle: Text(
-                      opt.subtitle,
-                      style:
-                          const TextStyle(color: Colors.white60, fontSize: 12),
-                    ),
-                    onTap: () async {
-                      Navigator.pop(ctx);
-                      if (_decoderMode == opt.code) return;
-                      setState(() {
-                        _decoderMode = opt.code;
-                        _surfaceTransitioning = true;
-                      });
-                      _showHudBanner('Decoder: ${opt.code}');
-                      await _exoChannel.invokeMethod('setDecoderMode', opt.code);
-                      Future<void>.delayed(
-                        const Duration(milliseconds: 220),
-                        () {
-                          if (mounted && !_isDisposed) {
-                            setState(() => _surfaceTransitioning = false);
-                          }
-                        },
-                      );
-                      _startHideTimer();
-                    },
-                  );
-                }),
-              ],
-            ),
-          ),
-        );
-      },
-    ).whenComplete(() {
-      if (!_isDisposed && !_isInPipMode) {
-        _windowChannel.invokeMethod('setImmersive', true);
-      }
-    });
-  }
-
-  /// التحويل الفوري لواجهة الموسيقى عند الضغط على زر الصوت (سماعة الرأس)
   Future<void> _switchToAudioPlayerInterface() async {
     if (_isExiting) return;
     _isExiting = true;
+    _switchingToAudio = true;
     _saveProgress();
+
+    _exoChannel.setMethodCallHandler(null);
+    _bgAudioChannel.setMethodCallHandler(null);
+    _pipChannel.setMethodCallHandler(null);
+    _volumeChannel.setMethodCallHandler(null);
 
     await _windowChannel.invokeMethod('setImmersive', false);
     await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
@@ -648,6 +497,49 @@ class _PlayerScreenState extends State<PlayerScreen>
         setState(() => _sleepMinutesRemaining = rem);
       }
     });
+  }
+
+  void _toggleBlackoutVeil() {
+    if (_isDisposed) return;
+    setState(() {
+      _isBlackoutVeil = !_isBlackoutVeil;
+      if (_isBlackoutVeil) {
+        _isCamouflageVeil = false;
+        _showControls = false;
+      } else {
+        _showControls = true;
+        _startHideTimer();
+      }
+    });
+  }
+
+  Future<void> _toggleCamouflageVeil() async {
+    if (_isDisposed) return;
+    if (!_isCamouflageVeil) {
+      _preCamouflageVol = _volumeBoostPercent;
+      await _applyUnifiedVolume(0.0);
+      if (mounted) {
+        setState(() {
+          _isCamouflageVeil = true;
+          _isBlackoutVeil = false;
+          _showControls = false;
+          _isMuted = true;
+          _volumeBoostPercent = 0.0;
+        });
+      }
+    } else {
+      final restore = _preCamouflageVol > 1.0 ? _preCamouflageVol : 80.0;
+      await _applyUnifiedVolume(restore);
+      if (mounted) {
+        setState(() {
+          _isCamouflageVeil = false;
+          _isMuted = false;
+          _volumeBoostPercent = restore;
+          _showControls = true;
+        });
+        _startHideTimer();
+      }
+    }
   }
 
   @override
@@ -800,7 +692,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   void _toggleControls() {
-    if (_isInPipMode) return;
+    if (_isInPipMode || _isBlackoutVeil || _isCamouflageVeil) return;
     setState(() => _showControls = !_showControls);
     if (_showControls) _startHideTimer();
   }
@@ -1003,14 +895,16 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (!_isExiting) {
       _exoChannel.invokeMethod('pause');
     }
-    _exoChannel.setMethodCallHandler(null);
-    _pipChannel.setMethodCallHandler(null);
-    if (_mediaProvider?.bgAudioActive == true) {
-      _mediaProvider!.attachBgNotificationHandler();
-    } else {
-      _bgAudioChannel.setMethodCallHandler(null);
+    if (!_switchingToAudio) {
+      _exoChannel.setMethodCallHandler(null);
+      _pipChannel.setMethodCallHandler(null);
+      if (_mediaProvider?.bgAudioActive == true) {
+        _mediaProvider!.attachBgNotificationHandler();
+      } else {
+        _bgAudioChannel.setMethodCallHandler(null);
+      }
+      _volumeChannel.setMethodCallHandler(null);
     }
-    _volumeChannel.setMethodCallHandler(null);
     super.dispose();
   }
 
@@ -1091,320 +985,6 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
-  void _showBoostSheet() {
-    final accent = AppThemeController.activeTheme.value.primaryColor;
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: AppThemeController.activeTheme.value.surfaceColor,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setModalState) {
-            final boostAmount =
-                ((_volumeBoostPercent - 100.0).clamp(0.0, 30.0)).round();
-            final isOverNormal = _volumeBoostPercent > 100.0;
-            return SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          'System Volume & +30% Boost',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        Text(
-                          boostAmount > 0
-                              ? '100% +$boostAmount% Boost'
-                              : '${_volumeBoostPercent.round()}%',
-                          style: TextStyle(
-                            color: isOverNormal ? Colors.redAccent : accent,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Slider(
-                      value: _volumeBoostPercent,
-                      min: 0.0,
-                      max: 130.0,
-                      activeColor: isOverNormal ? Colors.redAccent : accent,
-                      inactiveColor: Colors.white24,
-                      onChanged: (val) async {
-                        setModalState(() => _volumeBoostPercent = val);
-                        setState(() {
-                          _volumeBoostPercent = val;
-                          _isMuted = val <= 0.5;
-                        });
-                        await _applyUnifiedVolume(val);
-                      },
-                    ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        TextButton(
-                          onPressed: () async {
-                            setModalState(() => _volumeBoostPercent = 100.0);
-                            setState(() {
-                              _volumeBoostPercent = 100.0;
-                              _isMuted = false;
-                            });
-                            await _applyUnifiedVolume(100.0);
-                          },
-                          child: const Text('Phone Max 100%',
-                              style: TextStyle(color: Colors.white70)),
-                        ),
-                        ElevatedButton(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.redAccent,
-                            foregroundColor: Colors.white,
-                          ),
-                          onPressed: () async {
-                            setModalState(() => _volumeBoostPercent = 130.0);
-                            setState(() {
-                              _volumeBoostPercent = 130.0;
-                              _isMuted = false;
-                            });
-                            await _applyUnifiedVolume(130.0);
-                          },
-                          child: const Text('Max +30% Boost'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
-    ).whenComplete(() {
-      if (!_isDisposed && !_isInPipMode) {
-        _windowChannel.invokeMethod('setImmersive', true);
-      }
-    });
-  }
-
-  void _showOptionsSheet() {
-    final accent = AppThemeController.activeTheme.value.primaryColor;
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: AppThemeController.activeTheme.value.surfaceColor,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setSheetState) {
-            final abLabel = _abLoopStartMs == null
-                ? 'A-B Loop'
-                : (_abLoopEndMs == null ? 'Set B' : 'A-B Active');
-            return SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 14, 14, 20),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          'Play Options',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'Close',
-                          icon: const Icon(Icons.close_rounded,
-                              color: Colors.white70),
-                          onPressed: () => Navigator.pop(ctx),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    GridView.count(
-                      shrinkWrap: true,
-                      crossAxisCount: 4,
-                      mainAxisSpacing: 16,
-                      crossAxisSpacing: 12,
-                      children: [
-                        _optionButton(
-                          Icons.volume_up_rounded,
-                          '+30% Boost',
-                          accent,
-                          () {
-                            Navigator.pop(ctx);
-                            _showBoostSheet();
-                          },
-                        ),
-                        _optionButton(
-                          Icons.headphones_rounded,
-                          'Audio Mode',
-                          accent,
-                          () {
-                            Navigator.pop(ctx);
-                            _switchToAudioPlayerInterface();
-                          },
-                        ),
-                        _optionButton(
-                          Icons.picture_in_picture_alt_rounded,
-                          'Pop-up Play',
-                          accent,
-                          () {
-                            Navigator.pop(ctx);
-                            _enterPipMode();
-                          },
-                        ),
-                        _optionButton(
-                          Icons.speed_rounded,
-                          'Speed ${_playbackSpeed}x',
-                          accent,
-                          () {
-                            _cycleSpeed();
-                            setSheetState(() {});
-                          },
-                          isActive: _playbackSpeed != 1.0,
-                        ),
-                        _optionButton(
-                          _isLooping
-                              ? Icons.repeat_one_rounded
-                              : Icons.repeat_rounded,
-                          _isLooping ? 'Loop (1) On' : 'Loop Off',
-                          accent,
-                          () {
-                            setState(() => _isLooping = !_isLooping);
-                            setSheetState(() {});
-                            _exoChannel.invokeMethod(
-                                'setRepeatOne', _isLooping);
-                            _syncBackgroundNotification();
-                          },
-                          isActive: _isLooping,
-                        ),
-                        _optionButton(
-                          Icons.playlist_play_rounded,
-                          _autoContinueNext ? 'Auto Next On' : 'Auto Next Off',
-                          accent,
-                          () {
-                            setState(
-                                () => _autoContinueNext = !_autoContinueNext);
-                            setSheetState(() {});
-                            _syncBackgroundNotification();
-                          },
-                          isActive: _autoContinueNext,
-                        ),
-                        _optionButton(
-                          Icons.repeat_on_rounded,
-                          abLabel,
-                          accent,
-                          () {
-                            setState(() {
-                              if (_abLoopStartMs == null) {
-                                _abLoopStartMs = _positionMs;
-                                _showHudBanner('Point A Set');
-                              } else if (_abLoopEndMs == null) {
-                                _abLoopEndMs = _positionMs;
-                                _showHudBanner('A-B Loop Active');
-                              } else {
-                                _abLoopStartMs = null;
-                                _abLoopEndMs = null;
-                                _showHudBanner('A-B Loop Cleared');
-                              }
-                            });
-                            setSheetState(() {});
-                          },
-                          isActive: _abLoopStartMs != null,
-                        ),
-                        _optionButton(
-                          Icons.bedtime_rounded,
-                          _sleepMinutesRemaining != null
-                              ? '${_sleepMinutesRemaining}m'
-                              : 'Sleep Timer',
-                          accent,
-                          () {
-                            final nextMin = switch (_sleepMinutesRemaining) {
-                              null => 15,
-                              15 => 30,
-                              30 => 60,
-                              _ => 0,
-                            };
-                            _startSleepTimer(nextMin);
-                            setSheetState(() {});
-                          },
-                          isActive: _sleepMinutesRemaining != null,
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
-    ).whenComplete(() {
-      if (!_isDisposed && !_isInPipMode) {
-        _windowChannel.invokeMethod('setImmersive', true);
-      }
-    });
-  }
-
-  Widget _optionButton(
-    IconData icon,
-    String label,
-    Color accent,
-    VoidCallback onTap, {
-    bool isActive = false,
-  }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          KawlaniSnakeButtonVessel(
-            width: 48,
-            height: 48,
-            borderRadius: 24,
-            isAnimating: isActive,
-            borderWidth: isActive ? 2.0 : 1.2,
-            backgroundColor:
-                isActive ? accent.withValues(alpha: 0.22) : Colors.black38,
-            child: Center(
-              child: Icon(icon, color: accent, size: 22),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            label,
-            textAlign: TextAlign.center,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: isActive ? accent : Colors.white70,
-              fontWeight: isActive ? FontWeight.bold : FontWeight.normal,
-              fontSize: 11,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   void _cycleSpeed() {
     final speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
     final nextIdx = (speeds.indexOf(_playbackSpeed) + 1) % speeds.length;
@@ -1453,7 +1033,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     final maxMs = _durationMs > 0 ? _durationMs : 1;
     final ratio = (_positionMs / maxMs).clamp(0.0, 1.0);
     final viewPadding = MediaQuery.viewPaddingOf(context);
-    final showOverlayUi = !_isInPipMode && _showControls;
+    final showOverlayUi =
+        !_isInPipMode && _showControls && !_isBlackoutVeil && !_isCamouflageVeil;
 
     return Directionality(
       textDirection: TextDirection.ltr,
@@ -1480,6 +1061,10 @@ class _PlayerScreenState extends State<PlayerScreen>
                     totalDurationMs: _durationMs,
                     onSeekToMs: _seekWithFastMode,
                     isScreenLocked: _isScreenLocked,
+                    isBlackoutVeil: _isBlackoutVeil,
+                    onExitBlackoutVeil: _toggleBlackoutVeil,
+                    isCamouflageVeil: _isCamouflageVeil,
+                    onToggleCamouflageVeil: _toggleCamouflageVeil,
                     currentVolumePercent: _volumeBoostPercent,
                     onToggleControls: _toggleControls,
                     onTogglePlayPause: _togglePlayPauseInstant,
@@ -1497,7 +1082,10 @@ class _PlayerScreenState extends State<PlayerScreen>
                     child: const SizedBox.expand(),
                   ),
                 ),
-              if (!_isInPipMode && _hudStatusMessage != null)
+              if (!_isInPipMode &&
+                  !_isBlackoutVeil &&
+                  !_isCamouflageVeil &&
+                  _hudStatusMessage != null)
                 IgnorePointer(
                   child: Center(
                     child: KawlaniSnakeButtonVessel(
@@ -1637,7 +1225,6 @@ class _PlayerScreenState extends State<PlayerScreen>
                           ),
                         ),
                         const SizedBox(width: 4),
-                        // التحويل الفوري لواجهة الموسيقى عند الضغط على الصوت
                         _snakeButton(
                           icon: Icons.headphones_rounded,
                           onTap: _switchToAudioPlayerInterface,
@@ -1646,10 +1233,38 @@ class _PlayerScreenState extends State<PlayerScreen>
                           iconSize: 20,
                         ),
                         const SizedBox(width: 4),
-                        // فتح قائمة خيارات الترميز (HW / HW+ / SW)
                         _snakeButton(
                           centerText: _decoderMode,
-                          onTap: _showDecoderOptionsSheet,
+                          onTap: () => PlayerSheets.showDecoderOptionsSheet(
+                            context: context,
+                            currentMode: _decoderMode,
+                            onModeSelected: (code) async {
+                              if (_decoderMode == code) return;
+                              setState(() {
+                                _decoderMode = code;
+                                _surfaceTransitioning = true;
+                              });
+                              _showHudBanner('Decoder: $code');
+                              await _exoChannel.invokeMethod(
+                                  'setDecoderMode', code);
+                              Future<void>.delayed(
+                                const Duration(milliseconds: 220),
+                                () {
+                                  if (mounted && !_isDisposed) {
+                                    setState(
+                                        () => _surfaceTransitioning = false);
+                                  }
+                                },
+                              );
+                              _startHideTimer();
+                            },
+                            onDismissed: () {
+                              if (!_isDisposed && !_isInPipMode) {
+                                _windowChannel.invokeMethod(
+                                    'setImmersive', true);
+                              }
+                            },
+                          ),
                           accent: accent,
                           highlighted: _decoderMode != 'HW+',
                           size: 40,
@@ -1657,7 +1272,78 @@ class _PlayerScreenState extends State<PlayerScreen>
                         const SizedBox(width: 4),
                         _snakeButton(
                           icon: Icons.more_vert_rounded,
-                          onTap: _showOptionsSheet,
+                          onTap: () => PlayerSheets.showOptionsSheet(
+                            context: context,
+                            playbackSpeed: _playbackSpeed,
+                            isLooping: _isLooping,
+                            autoContinueNext: _autoContinueNext,
+                            abLoopStartMs: _abLoopStartMs,
+                            abLoopEndMs: _abLoopEndMs,
+                            sleepMinutesRemaining: _sleepMinutesRemaining,
+                            isBlackoutVeil: _isBlackoutVeil,
+                            onOpenBoost: () => PlayerSheets.showBoostSheet(
+                              context: context,
+                              initialVolumeBoostPercent: _volumeBoostPercent,
+                              onVolumeChanged: (val) async {
+                                setState(() {
+                                  _volumeBoostPercent = val;
+                                  _isMuted = val <= 0.5;
+                                });
+                                await _applyUnifiedVolume(val);
+                              },
+                              onDismissed: () {
+                                if (!_isDisposed && !_isInPipMode) {
+                                  _windowChannel.invokeMethod(
+                                      'setImmersive', true);
+                                }
+                              },
+                            ),
+                            onSwitchToAudio: _switchToAudioPlayerInterface,
+                            onEnterPip: _enterPipMode,
+                            onCycleSpeed: _cycleSpeed,
+                            onToggleLoop: () {
+                              setState(() => _isLooping = !_isLooping);
+                              _exoChannel.invokeMethod(
+                                  'setRepeatOne', _isLooping);
+                              _syncBackgroundNotification();
+                            },
+                            onToggleAutoNext: () {
+                              setState(
+                                  () => _autoContinueNext = !_autoContinueNext);
+                              _syncBackgroundNotification();
+                            },
+                            onCycleAbLoop: () {
+                              setState(() {
+                                if (_abLoopStartMs == null) {
+                                  _abLoopStartMs = _positionMs;
+                                  _showHudBanner('Point A Set');
+                                } else if (_abLoopEndMs == null) {
+                                  _abLoopEndMs = _positionMs;
+                                  _showHudBanner('A-B Loop Active');
+                                } else {
+                                  _abLoopStartMs = null;
+                                  _abLoopEndMs = null;
+                                  _showHudBanner('A-B Loop Cleared');
+                                }
+                              });
+                            },
+                            onCycleSleepTimer: () {
+                              final nextMin = switch (_sleepMinutesRemaining) {
+                                null => 15,
+                                15 => 30,
+                                30 => 60,
+                                _ => 0,
+                              };
+                              _startSleepTimer(nextMin);
+                            },
+                            onToggleBlackoutVeil: _toggleBlackoutVeil,
+                            onDismissed: () {
+                              if (!_isDisposed && !_isInPipMode) {
+                                _windowChannel.invokeMethod(
+                                    'setImmersive', true);
+                              }
+                            },
+                          ),
                           accent: accent,
                           size: 40,
                           iconSize: 20,

@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
-import '../core/services/app_lock_service.dart';
-import '../widgets/pattern_lock_pad.dart';
-import 'home_screen.dart';
-import 'settings_screen.dart';
+import '../../core/services/app_lock_service.dart';
+import '../../core/theme/app_theme.dart';
+import '../../widgets/pattern_lock_pad.dart';
+import '../home/home_screen.dart';
 
 class LockScreen extends StatefulWidget {
   final Widget? child;

@@ -33,6 +33,7 @@ object KawlaniExoEngine {
     private var progressRunnable: Runnable? = null
     private var completedDispatchedForCurrentItem = false
     private var currentDecoderMode: String = "HW+" // HW, HW+, SW
+    private var currentVolumeBoostPercent: Double = 100.0
 
     var onPlaybackStateChangedCallback: ((Boolean) -> Unit)? = null
 
@@ -140,7 +141,7 @@ object KawlaniExoEngine {
         })
     }
 
-    /// تبديل وضع فك التشفير (HW / HW+ / SW) مع الحفاظ على موضع التشغيل الحالي
+    /// تبديل وضع فك التشفير (HW / HW+ / SW) مع الحفاظ على موضع التشغيل الحالي وتعزيز الصوت
     fun switchDecoderMode(context: Context, mode: String) {
         if (currentDecoderMode == mode && exoPlayer != null) return
         currentDecoderMode = mode
@@ -157,6 +158,7 @@ object KawlaniExoEngine {
 
         val newPlayer = getOrCreatePlayer(context)
         KawlaniVideoPlatformView.activeView?.rebindPlayer(newPlayer)
+        setVolumeBoost(currentVolumeBoostPercent)
 
         if (currentItem != null) {
             newPlayer.setMediaItem(currentItem, posMs)
@@ -175,10 +177,14 @@ object KawlaniExoEngine {
                 enabled = true
                 setTargetGain(0)
             }
+            if (currentVolumeBoostPercent > 100.0) {
+                setVolumeBoost(currentVolumeBoostPercent)
+            }
         } catch (_: Exception) {}
     }
 
     fun setVolumeBoost(percent: Double) {
+        currentVolumeBoostPercent = percent
         val player = exoPlayer ?: return
         if (percent <= 100.0) {
             player.volume = (percent / 100.0).toFloat().coerceIn(0f, 1f)
@@ -318,7 +324,9 @@ object KawlaniExoEngine {
 
             val stream = ByteArrayOutputStream()
             finalBmp.compress(Bitmap.CompressFormat.JPEG, 82, stream)
-            if (finalBmp !== rawBmp) rawBmp.recycle()
+            if (finalBmp !== rawBmp) {
+                finalBmp.recycle()
+            }
             rawBmp.recycle()
             stream.toByteArray()
         } catch (_: Exception) {

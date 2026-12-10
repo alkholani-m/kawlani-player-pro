@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
-import '../../screens/settings_screen.dart';
+import '../theme/app_theme.dart';
 
 class AppUpdateInfo {
   final String version;
