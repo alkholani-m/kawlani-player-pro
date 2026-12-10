@@ -1,14 +1,12 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:media_kit/media_kit.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 import '../screens/settings_screen.dart';
 import 'kawlani_snake_widgets.dart';
 
 class KawlaniGestureOverlay extends StatefulWidget {
   final Widget child;
-  final Player? player;
   final int currentPositionMs;
   final int totalDurationMs;
   final void Function(int positionMs)? onSeekToMs;
@@ -22,7 +20,6 @@ class KawlaniGestureOverlay extends StatefulWidget {
   const KawlaniGestureOverlay({
     super.key,
     required this.child,
-    this.player,
     this.currentPositionMs = 0,
     this.totalDurationMs = 0,
     this.onSeekToMs,
@@ -41,6 +38,8 @@ class KawlaniGestureOverlay extends StatefulWidget {
 class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
   static const _volumeChannel =
       MethodChannel('com.alkawlani.kawlani_player/system_volume');
+  static const _exoChannel =
+      MethodChannel('com.alkawlani.kawlani_player/exo_player');
 
   static const List<double> _holdSpeedLevels = [2.0, 2.2, 2.5, 3.0];
 
@@ -128,31 +127,19 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
     final width = MediaQuery.of(context).size.width;
     final x = details.globalPosition.dx;
 
-    final currentPos = widget.player != null
-        ? widget.player!.state.position
-        : Duration(milliseconds: widget.currentPositionMs);
-    final totalDur = widget.player != null
-        ? widget.player!.state.duration
-        : Duration(milliseconds: widget.totalDurationMs);
+    final currentPos = Duration(milliseconds: widget.currentPositionMs);
+    final totalDur = Duration(milliseconds: widget.totalDurationMs);
 
     if (x < width * 0.32) {
       final target = currentPos - const Duration(seconds: 10);
       final clamped = target < Duration.zero ? Duration.zero : target;
-      if (widget.player != null) {
-        widget.player!.seek(clamped);
-      } else {
-        widget.onSeekToMs?.call(clamped.inMilliseconds);
-      }
+      widget.onSeekToMs?.call(clamped.inMilliseconds);
       _showHud('-10s', Icons.replay_10_rounded);
     } else if (x > width * 0.68) {
       final target = currentPos + const Duration(seconds: 10);
       final clamped =
           (totalDur > Duration.zero && target > totalDur) ? totalDur : target;
-      if (widget.player != null) {
-        widget.player!.seek(clamped);
-      } else {
-        widget.onSeekToMs?.call(clamped.inMilliseconds);
-      }
+      widget.onSeekToMs?.call(clamped.inMilliseconds);
       _showHud('+10s', Icons.forward_10_rounded);
     } else {
       widget.onTogglePlayPause();
@@ -232,12 +219,12 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
               await _volumeChannel.invokeMethod('setSystemVolume', {
                 'percent': _volumeBoost,
               });
-              await widget.player?.setVolume(100.0);
+              await _exoChannel.invokeMethod('setVolumeBoost', 100.0);
             } else {
               await _volumeChannel.invokeMethod('setSystemVolume', {
                 'percent': 100.0,
               });
-              await widget.player?.setVolume(_volumeBoost);
+              await _exoChannel.invokeMethod('setVolumeBoost', _volumeBoost);
             }
           } catch (_) {}
           widget.onVolumeBoostChanged?.call(_volumeBoost);
@@ -260,21 +247,15 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
       onHorizontalDragStart: (_) {
         if (widget.isScreenLocked || _isHoldingSpeed) return;
         _accumulatedDx = 0.0;
-        _seekPreview = widget.player != null
-            ? widget.player!.state.position
-            : Duration(milliseconds: widget.currentPositionMs);
+        _seekPreview = Duration(milliseconds: widget.currentPositionMs);
       },
       onHorizontalDragUpdate: (details) {
         if (widget.isScreenLocked || _isHoldingSpeed) return;
-        final dur = widget.player != null
-            ? widget.player!.state.duration
-            : Duration(milliseconds: widget.totalDurationMs);
+        final dur = Duration(milliseconds: widget.totalDurationMs);
         if (dur <= Duration.zero) return;
         _accumulatedDx += details.delta.dx;
         final offsetSec = (_accumulatedDx / screenSize.width * 90).round();
-        final currentPos = widget.player != null
-            ? widget.player!.state.position
-            : Duration(milliseconds: widget.currentPositionMs);
+        final currentPos = Duration(milliseconds: widget.currentPositionMs);
         final rawTarget = currentPos + Duration(seconds: offsetSec);
         if (rawTarget < Duration.zero) {
           _seekPreview = Duration.zero;
@@ -293,11 +274,7 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
       onHorizontalDragEnd: (_) {
         if (widget.isScreenLocked) return;
         if (_accumulatedDx.abs() > 8) {
-          if (widget.player != null) {
-            widget.player!.seek(_seekPreview);
-          } else {
-            widget.onSeekToMs?.call(_seekPreview.inMilliseconds);
-          }
+          widget.onSeekToMs?.call(_seekPreview.inMilliseconds);
         }
         _accumulatedDx = 0.0;
       },

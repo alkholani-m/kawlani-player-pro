@@ -3,8 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:media_kit/media_kit.dart';
-import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:photo_manager/photo_manager.dart';
@@ -98,78 +96,9 @@ class MediaProvider extends ChangeNotifier {
       MethodChannel('com.alkawlani.kawlani_player/background_audio');
   static const MethodChannel _shareChannel =
       MethodChannel('com.alkawlani.kawlani_player/share');
+  static const MethodChannel _exoChannel =
+      MethodChannel('com.alkawlani.kawlani_player/exo_player');
 
-  static Player? activeGlobalPlayer;
-
-  // محرك تشغيل دافئ ومستمر في الذاكرة لإلغاء تأخير التهيئة عند فتح الفيديو
-  static Player? _warmVideoPlayer;
-  static VideoController? _warmVideoController;
-
-  static ({Player player, VideoController controller}) acquireWarmVideoEngine() {
-    if (_warmVideoPlayer == null || _warmVideoController == null) {
-      final p = Player(
-        configuration: const PlayerConfiguration(
-          bufferSize: 64 * 1024 * 1024,
-        ),
-      );
-      _configureWarmEngineProperties(p);
-      final c = VideoController(
-        p,
-        configuration: const VideoControllerConfiguration(
-          enableHardwareAcceleration: true,
-        ),
-      );
-      _warmVideoPlayer = p;
-      _warmVideoController = c;
-    }
-    return (player: _warmVideoPlayer!, controller: _warmVideoController!);
-  }
-
-  static Future<void> _configureWarmEngineProperties(Player p) async {
-    try {
-      final native = p.platform as dynamic;
-      await native.setProperty('hr-seek', 'yes');
-      await native.setProperty('demuxer-max-bytes', '150MiB');
-      await native.setProperty('demuxer-readahead-secs', '30');
-      await native.setProperty('cache', 'yes');
-      await native.setProperty('video-sync', 'display-resample');
-      await native.setProperty('scale', 'bilinear');
-      await native.setProperty('keep-open', 'yes');
-      await native.setProperty('vd-lavc-fast', 'yes');
-    } catch (_) {}
-  }
-
-  static Future<void> registerAndStopPreviousPlayer(Player nextPlayer) async {
-    try {
-      final prev = activeGlobalPlayer;
-      if (prev != null && !identical(prev, nextPlayer)) {
-        await prev.pause();
-        await prev.stop();
-      }
-      activeGlobalPlayer = nextPlayer;
-    } catch (e, st) {
-      globalCrashNotifier.value = 'STOP PREVIOUS PLAYER ERROR:\n$e\n\n$st';
-    }
-  }
-
-  static Future<void> releasePlayer(Player player) async {
-    try {
-      if (identical(player, _warmVideoPlayer)) {
-        await player.pause();
-        return;
-      }
-      if (identical(activeGlobalPlayer, player)) {
-        activeGlobalPlayer = null;
-      }
-      await player.dispose();
-    } catch (e, st) {
-      globalCrashNotifier.value = 'RELEASE PLAYER ERROR:\n$e\n\n$st';
-    }
-  }
-
-  Player? _bgAudioPlayer;
-  StreamSubscription<bool>? _bgCompletedSub;
-  StreamSubscription<bool>? _bgPlayingSub;
   List<BgAudioQueueItem> _bgQueue = [];
   int _bgIndex = 0;
   bool isBgAudioPlaying = false;
@@ -240,8 +169,6 @@ class MediaProvider extends ChangeNotifier {
   }
 
   Future<void> init() async {
-    // تسخين محرك الفيديو في الخلفية منذ لحظة فتح التطبيق
-   
     await _initDiskCache();
     await _loadSortPrefs();
     await _loadSeenVideos();
@@ -291,6 +218,27 @@ class MediaProvider extends ChangeNotifier {
 
   void attachBgNotificationHandler() {
     _bgAudioChannel.setMethodCallHandler(_handleBgNotificationCall);
+    _exoChannel.setMethodCallHandler(_handleBgExoEvent);
+  }
+
+  Future<dynamic> _handleBgExoEvent(MethodCall call) async {
+    if (!bgAudioActive) return;
+    if (call.method == 'onExoCompleted') {
+      if (bgLooping) {
+        await _exoChannel.invokeMethod('seekTo', 0);
+        await _exoChannel.invokeMethod('play');
+      } else if (bgAutoContinue && _bgIndex < _bgQueue.length - 1) {
+        await _playBgIndex(_bgIndex + 1);
+      }
+    } else if (call.method == 'onExoState') {
+      final args = call.arguments as Map?;
+      final playing = (args?['isPlaying'] as bool?) ?? isBgAudioPlaying;
+      if (playing != isBgAudioPlaying) {
+        isBgAudioPlaying = playing;
+        await _syncBgServiceNotification();
+        notifyListeners();
+      }
+    }
   }
 
   Future<dynamic> _handleBgNotificationCall(MethodCall call) async {
@@ -301,20 +249,18 @@ class MediaProvider extends ChangeNotifier {
         }
         break;
       case 'onNotificationTogglePlay':
-        if (_bgAudioPlayer != null) {
-          final targetPlay = call.arguments is bool
-              ? (call.arguments as bool)
-              : !_bgAudioPlayer!.state.playing;
-          if (targetPlay) {
-            await _bgAudioPlayer!.play();
-            isBgAudioPlaying = true;
-          } else {
-            await _bgAudioPlayer!.pause();
-            isBgAudioPlaying = false;
-          }
-          await _syncBgServiceNotification();
-          notifyListeners();
+        final targetPlay = call.arguments is bool
+            ? (call.arguments as bool)
+            : !isBgAudioPlaying;
+        if (targetPlay) {
+          await _exoChannel.invokeMethod('play');
+          isBgAudioPlaying = true;
+        } else {
+          await _exoChannel.invokeMethod('pause');
+          isBgAudioPlaying = false;
         }
+        await _syncBgServiceNotification();
+        notifyListeners();
         break;
       case 'onNotificationNext':
         if (_bgQueue.isNotEmpty && _bgIndex < _bgQueue.length - 1) {
@@ -325,9 +271,7 @@ class MediaProvider extends ChangeNotifier {
         final args = call.arguments as Map?;
         bgLooping = (args?['loop'] as bool?) ?? bgLooping;
         bgAutoContinue = (args?['autoContinue'] as bool?) ?? bgAutoContinue;
-        await _bgAudioPlayer?.setPlaylistMode(
-          bgLooping ? PlaylistMode.single : PlaylistMode.none,
-        );
+        await _exoChannel.invokeMethod('setRepeatOne', bgLooping);
         await _syncBgServiceNotification();
         notifyListeners();
         break;
@@ -362,46 +306,19 @@ class MediaProvider extends ChangeNotifier {
     bgAudioActive = true;
     isBgAudioPlaying = true;
 
-    _bgAudioPlayer ??= Player();
-    await registerAndStopPreviousPlayer(_bgAudioPlayer!);
-
-    await _bgCompletedSub?.cancel();
-    await _bgPlayingSub?.cancel();
-
-    _bgCompletedSub =
-        _bgAudioPlayer!.stream.completed.listen((completed) async {
-      if (!completed || !bgAudioActive) return;
-      if (bgLooping) {
-        await _bgAudioPlayer?.seek(Duration.zero);
-        await _bgAudioPlayer?.play();
-      } else if (bgAutoContinue && _bgIndex < _bgQueue.length - 1) {
-        await _playBgIndex(_bgIndex + 1);
-      }
+    await _exoChannel.invokeMethod('setPlaylistAndPlay', {
+      'paths': [filePath],
+      'startIndex': 0,
+      'resumeMs': initialPositionMs,
     });
-
-    _bgPlayingSub = _bgAudioPlayer!.stream.playing.listen((playing) async {
-      if (!bgAudioActive) return;
-      if (isBgAudioPlaying != playing) {
-        isBgAudioPlaying = playing;
-        await _syncBgServiceNotification();
-        notifyListeners();
-      }
-    });
-
-    await _bgAudioPlayer!.open(Media(filePath));
-    await _bgAudioPlayer!.setPlaylistMode(
-      bgLooping ? PlaylistMode.single : PlaylistMode.none,
-    );
-    if (initialPositionMs > 1500) {
-      await _bgAudioPlayer!.seek(Duration(milliseconds: initialPositionMs));
-    }
+    await _exoChannel.invokeMethod('setRepeatOne', bgLooping);
 
     await _syncBgServiceNotification();
     notifyListeners();
   }
 
   Future<void> _playBgIndex(int index) async {
-    if (index < 0 || index >= _bgQueue.length || _bgAudioPlayer == null) return;
+    if (index < 0 || index >= _bgQueue.length) return;
     _bgIndex = index;
     final item = _bgQueue[index];
     String? path = item.filePath;
@@ -414,7 +331,11 @@ class MediaProvider extends ChangeNotifier {
     bgCurrentTitle = item.title;
     bgCurrentPath = path;
     isBgAudioPlaying = true;
-    await _bgAudioPlayer!.open(Media(path));
+    await _exoChannel.invokeMethod('setPlaylistAndPlay', {
+      'paths': [path],
+      'startIndex': 0,
+      'resumeMs': 0,
+    });
     await _syncBgServiceNotification();
     notifyListeners();
   }
@@ -438,13 +359,8 @@ class MediaProvider extends ChangeNotifier {
   Future<void> stopIndependentBackgroundAudio() async {
     bgAudioActive = false;
     isBgAudioPlaying = false;
-    await _bgCompletedSub?.cancel();
-    await _bgPlayingSub?.cancel();
-    _bgCompletedSub = null;
-    _bgPlayingSub = null;
     try {
-      await _bgAudioPlayer?.pause();
-      await _bgAudioPlayer?.stop();
+      await _exoChannel.invokeMethod('pause');
     } catch (_) {}
     try {
       await _bgAudioChannel.invokeMethod('stopBackgroundAudio');
@@ -586,15 +502,12 @@ class MediaProvider extends ChangeNotifier {
     _realtimeDebounce?.cancel();
     _pathPersistDebounce?.cancel();
     _thumbNotifyDebounce?.cancel();
-    _bgCompletedSub?.cancel();
-    _bgPlayingSub?.cancel();
     if (_mediaChangeCallback != null) {
       try {
         PhotoManager.removeChangeCallback(_mediaChangeCallback!);
       } catch (_) {}
       _mediaChangeCallback = null;
     }
-    _bgAudioPlayer?.dispose();
     super.dispose();
   }
 

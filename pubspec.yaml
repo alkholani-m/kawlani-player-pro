@@ -10,9 +10,6 @@ dependencies:
   flutter:
     sdk: flutter
   cupertino_icons: ^1.0.8
-  media_kit: ^1.1.11
-  media_kit_video: ^1.2.5
-  media_kit_libs_video: ^1.0.5
   photo_manager: ^3.6.4
   photo_manager_image_provider: ^2.2.0
   path_provider: ^2.1.5

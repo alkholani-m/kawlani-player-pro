@@ -2,7 +2,6 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:media_kit/media_kit.dart';
 import 'package:provider/provider.dart';
 import 'core/services/app_lock_service.dart';
 import 'providers/media_provider.dart';
@@ -25,12 +24,6 @@ void main() async {
     globalCrashNotifier.value = 'RUNTIME ERROR:\n$error\n\n$stack';
     return true;
   };
-
-  try {
-    MediaKit.ensureInitialized();
-  } catch (e, st) {
-    globalCrashNotifier.value = 'MEDIA_KIT INIT ERROR:\n$e\n\n$st';
-  }
 
   await AppThemeController.loadSavedTheme();
 
@@ -268,9 +261,9 @@ class _KawlaniSplashScreenState extends State<KawlaniSplashScreen>
     await Future.any([
       Future.wait([
         provider.init(),
-        Future<void>.delayed(const Duration(milliseconds: 1200)),
+        Future<void>.delayed(const Duration(milliseconds: 350)),
       ]),
-      Future<void>.delayed(const Duration(milliseconds: 3500)),
+      Future<void>.delayed(const Duration(milliseconds: 2500)),
     ]);
 
     if (!mounted || _navigated) return;

@@ -127,7 +127,6 @@ class _PlayerScreenState extends State<PlayerScreen>
   String get _currentId =>
       _queue.isNotEmpty ? _queue[_currentIndex].id : widget.mediaId;
 
-  // تفعيل أزرار التالي والسابق بالالتفاف الدائري متى ما وُجد أكثر من فيديو
   bool get _hasPrevious => _queue.length > 1;
   bool get _hasNext => _queue.length > 1;
 
@@ -139,7 +138,6 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (_currentId.isNotEmpty) {
         _mediaProvider!.markVideoAsSeen(_currentId);
       }
-      // إذا فُتح الفيديو منفرداً (مثل السجل الأخير)، نجلب بقية فيديوهات الجهاز حتى تعمل أزرار التالي والسابق
       if (!_queueHydratedFromProvider &&
           _queue.length <= 1 &&
           _mediaProvider!.allVideos.length > 1) {
@@ -279,10 +277,6 @@ class _PlayerScreenState extends State<PlayerScreen>
     try {
       if (_mediaProvider?.bgAudioActive == true) {
         await _mediaProvider!.stopIndependentBackgroundAudio();
-      }
-      if (MediaProvider.activeGlobalPlayer != null) {
-        await MediaProvider.activeGlobalPlayer!.pause();
-        await MediaProvider.activeGlobalPlayer!.stop();
       }
 
       final resumeMs = _mediaProvider?.getSavedPositionMs(
@@ -777,7 +771,6 @@ class _PlayerScreenState extends State<PlayerScreen>
     return h > 0 ? '$h:$m:$s' : '$m:$s';
   }
 
-  /// زر أفعواني متوهج بمساحة لمس صلبة (HitTestBehavior.opaque) لا تمرر اللمس للطبقة الخلفية
   Widget _snakeButton({
     required IconData icon,
     required VoidCallback? onTap,
@@ -1179,7 +1172,6 @@ class _PlayerScreenState extends State<PlayerScreen>
         body: Stack(
           fit: StackFit.expand,
           children: [
-            // 1. سطح الفيديو الأصلي (ExoPlayer SurfaceView) معزول تماماً عن ابتلاع اللمسات
             Positioned.fill(
               child: _backgroundAudioActive
                   ? Center(
@@ -1190,8 +1182,6 @@ class _PlayerScreenState extends State<PlayerScreen>
                     )
                   : _buildHybridExoSurface(),
             ),
-
-            // 2. طبقة الإيماءات (النقر، النقر المزدوج، الصوت، الإضاءة، التسريع 2x/3x)
             Positioned.fill(
               child: KawlaniGestureOverlay(
                 currentPositionMs: _positionMs,
@@ -1215,8 +1205,6 @@ class _PlayerScreenState extends State<PlayerScreen>
                 child: const SizedBox.expand(),
               ),
             ),
-
-            // 3. رسالة الحالة العائمة (HUD)
             if (_hudStatusMessage != null)
               IgnorePointer(
                 child: Center(
@@ -1239,8 +1227,6 @@ class _PlayerScreenState extends State<PlayerScreen>
                   ),
                 ),
               ),
-
-            // 4. زر كتم الصوت الأفعواني (يسار)
             if (!_isScreenLocked && _showControls)
               Positioned(
                 left: 10,
@@ -1258,8 +1244,6 @@ class _PlayerScreenState extends State<PlayerScreen>
                   ),
                 ),
               ),
-
-            // 5. زر تدوير الشاشة الأفعواني (يمين)
             if (!_isScreenLocked && _showControls)
               Positioned(
                 right: 10,
@@ -1276,8 +1260,6 @@ class _PlayerScreenState extends State<PlayerScreen>
                   ),
                 ),
               ),
-
-            // 6. رسالة الخطأ إن وجدت
             if (_playerError != null)
               Center(
                 child: Container(
@@ -1314,8 +1296,6 @@ class _PlayerScreenState extends State<PlayerScreen>
                   ),
                 ),
               ),
-
-            // 7. زر فتح القفل الأفعواني
             if (_isScreenLocked && _showControls)
               Positioned(
                 top: viewPadding.top + 16,
@@ -1328,8 +1308,6 @@ class _PlayerScreenState extends State<PlayerScreen>
                   size: 48,
                 ),
               ),
-
-            // 8. الشريط العلوي والسفلي بأزرار الأفعى المتوهجة مع مراعاة حواف أزرار التنقل
             if (!_isScreenLocked && _showControls) ...[
               Positioned(
                 top: 0,
