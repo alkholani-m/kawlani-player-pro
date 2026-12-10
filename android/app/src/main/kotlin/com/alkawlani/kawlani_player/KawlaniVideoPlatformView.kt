@@ -14,11 +14,13 @@ import io.flutter.plugin.platform.PlatformView
 class KawlaniVideoPlatformView(context: Context) : PlatformView {
     private val playerView: PlayerView = PlayerView(context).apply {
         useController = false
+        isClickable = false
+        isFocusable = false
+        setOnTouchListener { _, _ -> false }
         setShutterBackgroundColor(Color.BLACK)
-        setKeepContentOnPlayerReset(true)
+        setKeepContentOnPlayerReset(false)
         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
         player = KawlaniExoEngine.getOrCreatePlayer(context)
-        // إبقاء طبقة الفيديو خلف طبقة أزرار وأفاعي Flutter دائماً
         (videoSurfaceView as? SurfaceView)?.apply {
             setZOrderOnTop(false)
             setZOrderMediaOverlay(false)

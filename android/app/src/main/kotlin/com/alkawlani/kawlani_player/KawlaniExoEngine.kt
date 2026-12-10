@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -16,6 +17,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
@@ -36,20 +38,25 @@ object KawlaniExoEngine {
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                15_000, // minBufferMs
-                50_000, // maxBufferMs
-                350,    // bufferForPlaybackMs (استجابة شبه فورية عند البدء)
-                1_200   // bufferForPlaybackAfterRebufferMs
+                12_000, // minBufferMs
+                45_000, // maxBufferMs
+                120,    // bufferForPlaybackMs (بدء فوري للإطار الأول)
+                800     // bufferForPlaybackAfterRebufferMs
             )
             .build()
 
-        // تفعيل التبديل التلقائي بين فك التشفير بالعتاد (HW) والبرمجيات (SW) عند وجود صيغ نادرة
         val renderersFactory = DefaultRenderersFactory(context.applicationContext)
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
 
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
         val player = ExoPlayer.Builder(context.applicationContext, renderersFactory)
             .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, true)
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
             .build().apply {
@@ -135,6 +142,12 @@ object KawlaniExoEngine {
         }
     }
 
+    fun setFastSeekMode(fast: Boolean) {
+        exoPlayer?.setSeekParameters(
+            if (fast) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT
+        )
+    }
+
     fun setPlaylistAndPlay(
         context: Context,
         paths: List<String>,
@@ -151,6 +164,7 @@ object KawlaniExoEngine {
             MediaItem.fromUri(uri)
         }
         val safeIdx = startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+        player.setSeekParameters(SeekParameters.EXACT)
         player.setMediaItems(items, safeIdx, if (resumeMs > 1500L) resumeMs else C.TIME_UNSET)
         player.prepare()
         player.playWhenReady = true

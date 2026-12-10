@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 import '../screens/settings_screen.dart';
+import 'kawlani_snake_widgets.dart';
 
 class KawlaniGestureOverlay extends StatefulWidget {
   final Widget child;
@@ -41,11 +42,17 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
   static const _volumeChannel =
       MethodChannel('com.alkawlani.kawlani_player/system_volume');
 
+  static const List<double> _holdSpeedLevels = [2.0, 2.2, 2.5, 3.0];
+
   String? _hudText;
   IconData? _hudIcon;
   double? _hudProgress;
-  double? _holdSpeedActive;
+  bool _hudIsBoost = false;
   Timer? _hudTimer;
+
+  bool _isHoldingSpeed = false;
+  int _holdSpeedIndex = 0;
+  double _holdStartX = 0.0;
 
   double _brightness = 0.5;
   late double _volumeBoost;
@@ -75,12 +82,18 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
     } catch (_) {}
   }
 
-  void _showHud(String text, IconData icon, {double? progress}) {
+  void _showHud(
+    String text,
+    IconData icon, {
+    double? progress,
+    bool isBoost = false,
+  }) {
     _hudTimer?.cancel();
     setState(() {
       _hudText = text;
       _hudIcon = icon;
       _hudProgress = progress;
+      _hudIsBoost = isBoost;
     });
     _hudTimer = Timer(const Duration(milliseconds: 900), () {
       if (mounted) {
@@ -88,6 +101,7 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
           _hudText = null;
           _hudIcon = null;
           _hudProgress = null;
+          _hudIsBoost = false;
         });
       }
     });
@@ -147,15 +161,31 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
 
   void _startHoldSpeed(LongPressStartDetails details) {
     if (widget.isScreenLocked) return;
-    final width = MediaQuery.of(context).size.width;
-    final speed = details.globalPosition.dx >= width * 0.5 ? 2.0 : 3.0;
-    setState(() => _holdSpeedActive = speed);
-    widget.onHoldSpeedChanged?.call(speed);
+    setState(() {
+      _isHoldingSpeed = true;
+      _holdSpeedIndex = 0;
+      _holdStartX = details.localPosition.dx;
+    });
+    widget.onHoldSpeedChanged?.call(_holdSpeedLevels[0]);
+  }
+
+  void _updateHoldSpeed(LongPressMoveUpdateDetails details) {
+    if (!_isHoldingSpeed || widget.isScreenLocked) return;
+    final deltaX = details.localPosition.dx - _holdStartX;
+    final stepOffset = (deltaX / 42).round();
+    final nextIndex = stepOffset.clamp(0, _holdSpeedLevels.length - 1);
+    if (nextIndex != _holdSpeedIndex) {
+      setState(() => _holdSpeedIndex = nextIndex);
+      widget.onHoldSpeedChanged?.call(_holdSpeedLevels[nextIndex]);
+    }
   }
 
   void _stopHoldSpeed() {
-    if (_holdSpeedActive != null) {
-      setState(() => _holdSpeedActive = null);
+    if (_isHoldingSpeed) {
+      setState(() {
+        _isHoldingSpeed = false;
+        _holdSpeedIndex = 0;
+      });
       widget.onHoldSpeedChanged?.call(null);
     }
   }
@@ -171,15 +201,18 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
       onDoubleTapDown: _handleDoubleTap,
       onDoubleTap: () {},
       onLongPressStart: _startHoldSpeed,
+      onLongPressMoveUpdate: _updateHoldSpeed,
       onLongPressEnd: (_) => _stopHoldSpeed(),
       onLongPressCancel: _stopHoldSpeed,
       onVerticalDragStart: (details) {
-        if (widget.isScreenLocked) return;
+        if (widget.isScreenLocked || _isHoldingSpeed) return;
         _isVerticalDrag = true;
         _isLeftDrag = details.globalPosition.dx < screenSize.width * 0.5;
       },
       onVerticalDragUpdate: (details) async {
-        if (widget.isScreenLocked || !_isVerticalDrag) return;
+        if (widget.isScreenLocked || !_isVerticalDrag || _isHoldingSpeed) {
+          return;
+        }
         final delta = -details.delta.dy / (screenSize.height * 0.65);
 
         if (_isLeftDrag) {
@@ -188,7 +221,7 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
             await ScreenBrightness().setApplicationScreenBrightness(_brightness);
           } catch (_) {}
           _showHud(
-            'Brightness ${(_brightness * 100).round()}%',
+            '${(_brightness * 100).round()}%',
             Icons.brightness_6_rounded,
             progress: _brightness,
           );
@@ -211,27 +244,28 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
 
           final extra = ((_volumeBoost - 100.0).clamp(0.0, 30.0)).round();
           final label = extra > 0
-              ? 'Volume 100% +$extra%'
-              : 'Volume ${_volumeBoost.round()}%';
+              ? '100% +$extra%'
+              : '${_volumeBoost.round()}%';
           _showHud(
             label,
-            _volumeBoost == 0
+            _volumeBoost <= 0.5
                 ? Icons.volume_off_rounded
                 : Icons.volume_up_rounded,
             progress: _volumeBoost / 130.0,
+            isBoost: extra > 0,
           );
         }
       },
       onVerticalDragEnd: (_) => _isVerticalDrag = false,
       onHorizontalDragStart: (_) {
-        if (widget.isScreenLocked) return;
+        if (widget.isScreenLocked || _isHoldingSpeed) return;
         _accumulatedDx = 0.0;
         _seekPreview = widget.player != null
             ? widget.player!.state.position
             : Duration(milliseconds: widget.currentPositionMs);
       },
       onHorizontalDragUpdate: (details) {
-        if (widget.isScreenLocked) return;
+        if (widget.isScreenLocked || _isHoldingSpeed) return;
         final dur = widget.player != null
             ? widget.player!.state.duration
             : Duration(milliseconds: widget.totalDurationMs);
@@ -250,7 +284,7 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
           _seekPreview = rawTarget;
         }
         _showHud(
-          '${_formatDuration(_seekPreview)} /${_formatDuration(dur)}',
+          '${_formatDuration(_seekPreview)} / ${_formatDuration(dur)}',
           offsetSec >= 0
               ? Icons.fast_forward_rounded
               : Icons.fast_rewind_rounded,
@@ -270,75 +304,93 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
       child: Stack(
         children: [
           widget.child,
-          if (_holdSpeedActive != null)
+          // أفاعي السرعة الصغيرة الشفافة المتحركة في مكانها (2.0x | 2.2x | 2.5x | 3.0x)
+          if (_isHoldingSpeed)
             Positioned(
-              top: 56,
+              top: 34,
               left: 0,
               right: 0,
               child: Center(
                 child: Container(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   decoration: BoxDecoration(
-                    color: Colors.black87,
+                    color: Colors.black.withValues(alpha: 0.45),
                     borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: accent, width: 1.5),
+                    border: Border.all(
+                      color: accent.withValues(alpha: 0.45),
+                      width: 1.0,
+                    ),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.fast_forward_rounded, color: accent, size: 18),
-                      const SizedBox(width: 6),
-                      Text(
-                        '${_holdSpeedActive}x Speed',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13,
+                    children: List.generate(_holdSpeedLevels.length, (i) {
+                      final lvl = _holdSpeedLevels[i];
+                      final active = i == _holdSpeedIndex;
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            KawlaniMiniSpeedSnake(
+                              speedMultiplier: lvl,
+                              isActive: active,
+                            ),
+                            Text(
+                              '${lvl}x',
+                              style: TextStyle(
+                                color: active
+                                    ? accent
+                                    : Colors.white.withValues(alpha: 0.55),
+                                fontWeight: active
+                                    ? FontWeight.w900
+                                    : FontWeight.w600,
+                                fontSize: 10,
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                    ],
+                      );
+                    }),
                   ),
                 ),
               ),
             ),
+          // إناء الأفعى للصوت والإضاءة (KawlaniSnakeVessel)
           if (_hudText != null && _hudIcon != null)
             Center(
-              child: Container(
-                width: 175,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.78),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: accent.withValues(alpha: 0.55)),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(_hudIcon, color: accent, size: 32),
-                    const SizedBox(height: 8),
-                    Text(
-                      _hudText!,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13,
+              child: _hudProgress != null
+                  ? KawlaniSnakeVessel(
+                      icon: _hudIcon!,
+                      label: _hudText!,
+                      ratio: _hudProgress!,
+                      isBoost: _hudIsBoost,
+                    )
+                  : Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 18, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.78),
+                        borderRadius: BorderRadius.circular(16),
+                        border:
+                            Border.all(color: accent.withValues(alpha: 0.55)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(_hudIcon, color: accent, size: 24),
+                          const SizedBox(width: 8),
+                          Text(
+                            _hudText!,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 15,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    if (_hudProgress != null) ...[
-                      const SizedBox(height: 8),
-                      LinearProgressIndicator(
-                        value: _hudProgress!.clamp(0.0, 1.0),
-                        backgroundColor: Colors.white24,
-                        valueColor: AlwaysStoppedAnimation<Color>(accent),
-                        minHeight: 4,
-                      ),
-                    ],
-                  ],
-                ),
-              ),
             ),
         ],
       ),

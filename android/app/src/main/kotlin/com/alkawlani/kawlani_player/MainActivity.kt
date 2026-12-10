@@ -169,13 +169,11 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         registerVolumeReceiver()
 
-        // تسجيل SurfaceView الأصلي لـ ExoPlayer داخل Flutter
         flutterEngine
             .platformViewsController
             .registry
             .registerViewFactory("kawlani_exo_surface", KawlaniVideoViewFactory())
 
-        // تسخين محرك ExoPlayer مسبقاً لفتح الفيديو في جزء من المللي ثانية
         KawlaniExoEngine.getOrCreatePlayer(this)
 
         exoChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, exoChannelName)
@@ -209,6 +207,11 @@ class MainActivity : FlutterActivity() {
                     "seekTo" -> {
                         val ms = (call.arguments as? Number)?.toLong() ?: 0L
                         KawlaniExoEngine.seekTo(ms)
+                        result.success(true)
+                    }
+                    "setFastSeekMode" -> {
+                        val fast = (call.arguments as? Boolean) ?: false
+                        KawlaniExoEngine.setFastSeekMode(fast)
                         result.success(true)
                     }
                     "setSpeed" -> {
