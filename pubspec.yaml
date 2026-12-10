@@ -10,13 +10,13 @@ dependencies:
   flutter:
     sdk: flutter
   cupertino_icons: ^1.0.8
-  photo_manager: ^3.6.4
-  photo_manager_image_provider: ^2.2.0
+  photo_manager: 3.6.4
+  photo_manager_image_provider: 2.2.0
   path_provider: ^2.1.5
   provider: ^6.1.2
   shared_preferences: ^2.3.3
   permission_handler: ^11.3.1
-  local_auth: ^2.3.0
+  local_auth: 2.2.0
   flutter_secure_storage: ^9.2.2
   url_launcher: ^6.3.1
 

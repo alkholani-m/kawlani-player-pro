@@ -40,7 +40,6 @@ class _SnakePalette {
   }
 }
 
-/// جسم أفعى متصل ومتماسك بحراشف ماسية متراصة (لا يتقطع مهما زاد طوله)
 void paintSolidViperBody(
   Canvas canvas,
   List<Offset> points,
@@ -50,7 +49,6 @@ void paintSolidViperBody(
 }) {
   if (points.length < 2) return;
 
-  // 1. أنبوب عضلي متصل باللون الداكن أولاً لمنع أي فجوات بين الفقرات
   final corePaint = Paint()
     ..color = pal.dark.withValues(alpha: opacity)
     ..strokeCap = StrokeCap.round
@@ -65,7 +63,6 @@ void paintSolidViperBody(
     canvas.drawLine(points[i - 1], points[i], corePaint);
   }
 
-  // 2. الحراشف الماسية المتراصة
   final scaleStroke = Paint()
     ..color = Colors.black.withValues(alpha: 0.45 * opacity)
     ..style = PaintingStyle.stroke
@@ -116,7 +113,6 @@ void paintSolidViperBody(
   }
 }
 
-/// رأس الأفعى المفترس (جمجمة مثلثية + عيون مشقوقة + أنياب + لسان متشعب)
 void paintRealViperHead(
   Canvas canvas,
   Offset pos,
@@ -131,7 +127,6 @@ void paintRealViperHead(
   canvas.translate(pos.dx, pos.dy);
   canvas.rotate(angle);
 
-  // 1. اللسان القرمزي المتشعب
   final flick = math.sin(tonguePhase);
   if (flick > -0.25) {
     final tLen = size * (1.0 + 0.6 * flick);
@@ -150,7 +145,6 @@ void paintRealViperHead(
     canvas.drawPath(path, tonguePaint);
   }
 
-  // 2. الأنياب البيضاء
   if (aggressive) {
     final fangPaint = Paint()
       ..color = const Color(0xFFF8FAFC).withValues(alpha: opacity);
@@ -168,7 +162,6 @@ void paintRealViperHead(
     canvas.drawPath(rightFang, fangPaint);
   }
 
-  // 3. جمجمة الرأس المثلثية
   final headPath = Path()
     ..moveTo(size * 1.52, 0)
     ..quadraticBezierTo(size * 0.48, -size * 1.22, -size * 0.9, -size * 0.9)
@@ -190,7 +183,6 @@ void paintRealViperHead(
 
   canvas.drawPath(headPath, headPaint);
 
-  // 4. العيون الزاحفة ببؤبؤ عمودي مشقوق
   for (final side in [-1.0, 1.0]) {
     final ex = size * 0.32;
     final ey = side * size * 0.52;
@@ -213,9 +205,9 @@ void paintRealViperHead(
   canvas.restore();
 }
 
-/// 1. شريط التقدم بالأنبوب الزجاجي النحيف بتجاوب فوري فائق السرعة
+/// 1. شريط التقدم بالأنبوب الزجاجي النحيف
 class KawlaniSnakeSeekBar extends StatefulWidget {
-  final double progress; // 0.0 .. 1.0
+  final double progress;
   final ValueChanged<double> onSeekRatio;
   final bool isPlaying;
 
@@ -357,7 +349,6 @@ class _GlassTubeSnakePainter extends CustomPainter {
     final rrect = RRect.fromRectAndRadius(tubeRect, const Radius.circular(9));
     final pal = _SnakePalette.fromAccent(accent);
 
-    // جسم الأنبوب الزجاجي النحيف
     canvas.drawRRect(
       rrect,
       Paint()..color = Colors.white.withValues(alpha: 0.06),
@@ -373,7 +364,6 @@ class _GlassTubeSnakePainter extends CustomPainter {
     canvas.save();
     canvas.clipRRect(rrect);
 
-    // حساب عدد الفقرات بناءً على الطول الفعلي (كل 2.6 بكسل فقرة) فيزداد طول الأفعى فعلياً
     final usableW = (tubeW - 18.0).clamp(16.0, tubeW);
     final length = math.max(18.0, usableW * progress);
     final count = math.max(12, (length / 2.6).floor());
@@ -403,7 +393,6 @@ class _GlassTubeSnakePainter extends CustomPainter {
       aggressive: isDragging,
     );
 
-    // انعكاس زجاجي علوي خفيف
     canvas.drawRect(
       Rect.fromLTWH(pad, y0, tubeW, tubeH * 0.42),
       Paint()..color = Colors.white.withValues(alpha: 0.12),
@@ -421,7 +410,7 @@ class _GlassTubeSnakePainter extends CustomPainter {
   }
 }
 
-/// 2. الأفعى الصغيرة الشفافة لدرجات السرعة (تزحف في مكانها وتسرع مع كل درجة)
+/// 2. الأفعى الصغيرة الشفافة لدرجات السرعة
 class KawlaniMiniSpeedSnake extends StatefulWidget {
   final double speedMultiplier;
   final bool isActive;
@@ -502,7 +491,9 @@ class _MiniSpeedSnakePainter extends CustomPainter {
       final t = i / count;
       final x = cx - len / 2 + len * t;
       final y = cy +
-          math.sin(t * 10 - phase) * (isActive ? 3.4 : 2.5) * math.sin(t * math.pi);
+          math.sin(t * 10 - phase) *
+              (isActive ? 3.4 : 2.5) *
+              math.sin(t * math.pi);
       pts.add(Offset(x, y));
     }
 
@@ -530,7 +521,7 @@ class _MiniSpeedSnakePainter extends CustomPainter {
   }
 }
 
-/// 3. حلقة الأنبوب الزجاجي الدائري: الأفعى تطارد الفأر بهدوء وتدخل النفق وتخرج من الجهة الأخرى
+/// 3. حلقة الأنبوب الزجاجي الدائري للصوتيات
 class KawlaniSnakeAudioDisc extends StatefulWidget {
   final bool isPlaying;
   final String title;
@@ -634,7 +625,6 @@ class _SnakeMouseChasePainter extends CustomPainter {
     canvas.translate(pos.dx, pos.dy);
     canvas.rotate(angle);
 
-    // ذيل الفأر الوردي
     final tailPath = Path()
       ..moveTo(-8, 0)
       ..cubicTo(-13, -5, -18, 5, -22, -1);
@@ -647,7 +637,6 @@ class _SnakeMouseChasePainter extends CustomPainter {
         ..strokeCap = StrokeCap.round,
     );
 
-    // جسم الفأر الكمثري
     final bodyPath = Path()
       ..moveTo(9.5, 0)
       ..quadraticBezierTo(3, -6.5, -7, -4.8)
@@ -656,7 +645,6 @@ class _SnakeMouseChasePainter extends CustomPainter {
       ..close();
     canvas.drawPath(bodyPath, Paint()..color = const Color(0xFFCBD5E1));
 
-    // الأذنان المستديرتان
     for (final side in [-1.0, 1.0]) {
       canvas.drawCircle(
         Offset(1.5, side * 5.5),
@@ -670,7 +658,6 @@ class _SnakeMouseChasePainter extends CustomPainter {
       );
     }
 
-    // العيون والأنف
     canvas.drawCircle(
         const Offset(4.8, -2.0), 1.1, Paint()..color = const Color(0xFF020617));
     canvas.drawCircle(
@@ -687,7 +674,6 @@ class _SnakeMouseChasePainter extends CustomPainter {
     final baseR = size.width * 0.35;
     final pal = _SnakePalette.fromAccent(accent);
 
-    // الأنبوب الزجاجي الدائري
     canvas.drawCircle(
       center,
       baseR,
@@ -755,7 +741,6 @@ class _SnakeMouseChasePainter extends CustomPainter {
       }
     }
 
-    // الفأر يهرب أمام الأفعى خارج النفق
     final mouseInTunnel =
         mouseAngle > math.pi * 0.35 && mouseAngle < math.pi * 0.65;
     if (!mouseInTunnel) {
@@ -764,7 +749,6 @@ class _SnakeMouseChasePainter extends CustomPainter {
       _paintMouse(canvas, Offset(mx, my), mouseAngle + math.pi / 2);
     }
 
-    // بوابة النفق السفلي (تختفي بداخلها وتخرج من الجهة الأخرى)
     final tunnelRect = Rect.fromCircle(center: center, radius: baseR);
     canvas.drawArc(
       tunnelRect,
@@ -1071,6 +1055,7 @@ class _SnakeLoaderPainter extends CustomPainter {
     return oldDelegate.phase != phase || oldDelegate.accent != accent;
   }
 }
+
 /// 6. حاوية دائرية/مستديرة بإطار أفعواني متوهج للأزرار ورسائل الحالة (HUD)
 class KawlaniSnakeButtonVessel extends StatefulWidget {
   final Widget child;
@@ -1158,5 +1143,211 @@ class _KawlaniSnakeButtonVesselState extends State<KawlaniSnakeButtonVessel>
         );
       },
     );
+  }
+}
+
+/// 7. شعار دائري ثابت بالأفعى وعلامة المشغل (للشريط العلوي وللزر العائم بدون دوران)
+class KawlaniCircularViperEmblem extends StatelessWidget {
+  final double size;
+  final bool isFab;
+
+  const KawlaniCircularViperEmblem({
+    super.key,
+    this.size = 42,
+    this.isFab = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = AppThemeController.activeTheme.value.primaryColor;
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(
+        painter: _StaticCircularViperPainter(
+          accent: accent,
+          isFab: isFab,
+        ),
+      ),
+    );
+  }
+}
+
+class _StaticCircularViperPainter extends CustomPainter {
+  final Color accent;
+  final bool isFab;
+
+  _StaticCircularViperPainter({
+    required this.accent,
+    required this.isFab,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final pal = _SnakePalette.fromAccent(accent);
+    final c = Offset(size.width / 2, size.height / 2);
+    final radius = size.width / 2;
+
+    final bgPaint = Paint()
+      ..shader = RadialGradient(
+        center: const Alignment(-0.3, -0.3),
+        radius: 1.1,
+        colors: const [
+          Color(0xFF16221E),
+          Color(0xFF070B0A),
+        ],
+      ).createShader(Rect.fromCircle(center: c, radius: radius));
+
+    canvas.drawCircle(c, radius - 1.2, bgPaint);
+
+    // جسم الأفعى الدائري الثابت بالحراشف حول المحيط
+    final ringR = radius - (isFab ? 5.2 : 4.2);
+    const segs = 32;
+    const startAng = -math.pi * 0.25;
+    const spanAng = math.pi * 1.62;
+
+    for (int i = 0; i <= segs; i++) {
+      final t = i / segs;
+      final a = startAng + t * spanAng;
+      final r = (isFab ? 3.2 : 2.4) *
+          (0.45 + 0.55 * math.sin(t * math.pi * 0.88));
+      final x = c.dx + math.cos(a) * ringR;
+      final y = c.dy + math.sin(a) * ringR;
+
+      canvas.save();
+      canvas.translate(x, y);
+      canvas.rotate(a + math.pi / 2);
+      canvas.drawOval(
+        Rect.fromCenter(center: Offset.zero, width: r * 2.6, height: r * 1.85),
+        Paint()..color = ((i ~/ 2) % 2 == 0) ? pal.light : pal.mid,
+      );
+      canvas.restore();
+    }
+
+    // رأس الأفعى الثابت في أعلى اليمين
+    const headAng = startAng + spanAng;
+    final hx = c.dx + math.cos(headAng) * ringR;
+    final hy = c.dy + math.sin(headAng) * ringR;
+    final hSize = isFab ? 5.4 : 4.1;
+
+    canvas.save();
+    canvas.translate(hx, hy);
+    canvas.rotate(headAng + math.pi / 2);
+
+    final headPath = Path()
+      ..moveTo(hSize * 1.45, 0)
+      ..quadraticBezierTo(hSize * 0.4, -hSize * 1.15, -hSize * 0.85, -hSize * 0.85)
+      ..quadraticBezierTo(-hSize * 0.55, 0, -hSize * 0.85, hSize * 0.85)
+      ..quadraticBezierTo(hSize * 0.4, hSize * 1.15, hSize * 1.45, 0)
+      ..close();
+    canvas.drawPath(headPath, Paint()..color = pal.light);
+
+    final eyePaint = Paint()..color = pal.eye;
+    canvas.drawCircle(Offset(hSize * 0.3, -hSize * 0.42), hSize * 0.18, eyePaint);
+    canvas.drawCircle(Offset(hSize * 0.3, hSize * 0.42), hSize * 0.18, eyePaint);
+    canvas.restore();
+
+    // علامة التشغيل (▶) في مركز الدائرة
+    final pR = isFab ? 10.5 : 7.6;
+    final playPath = Path()
+      ..moveTo(c.dx - pR * 0.58, c.dy - pR * 0.82)
+      ..lineTo(c.dx + pR * 0.92, c.dy)
+      ..lineTo(c.dx - pR * 0.58, c.dy + pR * 0.82)
+      ..close();
+    canvas.drawPath(playPath, Paint()..color = pal.light);
+  }
+
+  @override
+  bool shouldRepaint(covariant _StaticCircularViperPainter oldDelegate) {
+    return oldDelegate.accent != accent || oldDelegate.isFab != isFab;
+  }
+}
+
+/// 8. مقبض التمرير السريع بالأفعى (للقوائم الجانبية)
+class KawlaniViperScrollHandle extends StatelessWidget {
+  final double width;
+  final double height;
+  final bool isDragging;
+
+  const KawlaniViperScrollHandle({
+    super.key,
+    this.width = 26,
+    this.height = 58,
+    this.isDragging = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = AppThemeController.activeTheme.value.primaryColor;
+    return SizedBox(
+      width: width,
+      height: height,
+      child: CustomPaint(
+        painter: _ViperScrollHandlePainter(
+          accent: accent,
+          isDragging: isDragging,
+        ),
+      ),
+    );
+  }
+}
+
+class _ViperScrollHandlePainter extends CustomPainter {
+  final Color accent;
+  final bool isDragging;
+
+  _ViperScrollHandlePainter({
+    required this.accent,
+    required this.isDragging,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final pal = _SnakePalette.fromAccent(accent);
+    final rect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(1.5, 1.5, size.width - 3, size.height - 3),
+      const Radius.circular(12),
+    );
+
+    canvas.drawRRect(
+      rect,
+      Paint()..color = const Color(0xFF0A0F0D).withValues(alpha: 0.92),
+    );
+    canvas.drawRRect(
+      rect,
+      Paint()
+        ..color = isDragging ? pal.light : pal.light.withValues(alpha: 0.65)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = isDragging ? 1.8 : 1.3,
+    );
+
+    const count = 18;
+    for (int i = 0; i <= count; i++) {
+      final t = i / count;
+      final y = (size.height - 10) - t * (size.height - 26);
+      final x = size.width / 2 + math.sin(t * math.pi * 2) * 3.0;
+      final r = 2.4 * math.sin(t * math.pi * 0.88 + 0.15);
+      canvas.drawCircle(
+        Offset(x, y),
+        math.max(1.1, r),
+        Paint()..color = (i % 2 == 0) ? pal.light : pal.mid,
+      );
+    }
+
+    final headPath = Path()
+      ..moveTo(size.width / 2, 6.5)
+      ..lineTo(size.width / 2 + 4.5, 14.5)
+      ..lineTo(size.width / 2 - 4.5, 14.5)
+      ..close();
+    canvas.drawPath(headPath, Paint()..color = pal.light);
+
+    final eyePaint = Paint()..color = pal.eye;
+    canvas.drawCircle(Offset(size.width / 2 - 1.7, 12.2), 0.9, eyePaint);
+    canvas.drawCircle(Offset(size.width / 2 + 1.7, 12.2), 0.9, eyePaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _ViperScrollHandlePainter oldDelegate) {
+    return oldDelegate.accent != accent || oldDelegate.isDragging != isDragging;
   }
 }

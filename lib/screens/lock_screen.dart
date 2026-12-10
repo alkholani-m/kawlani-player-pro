@@ -39,9 +39,7 @@ class _LockScreenState extends State<LockScreen> {
   void _unlockAndEnterApp() {
     if (!mounted) return;
     if (widget.child != null) {
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => widget.child!),
-      );
+      Navigator.of(context).pop();
     } else {
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(builder: (_) => const HomeScreen()),

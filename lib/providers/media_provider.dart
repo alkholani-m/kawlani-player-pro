@@ -112,7 +112,7 @@ class MediaProvider extends ChangeNotifier {
   bool isLoadingMoreVideos = false;
   bool permissionDenied = false;
   String? errorDetails;
-  String diagnosticLog = 'جاري التشغيل السريع...';
+  String diagnosticLog = 'Starting Viper Engine...';
 
   List<AssetPathEntity> videoFolders = [];
   Map<String, int> folderCounts = {};
@@ -180,7 +180,7 @@ class MediaProvider extends ChangeNotifier {
   Future<void> _initDiskCache() async {
     try {
       final supportDir = await getApplicationSupportDirectory();
-      final thumbDir = Directory('${supportDir.path}/kawlani_thumbs');
+      final thumbDir = Directory('${supportDir.path}/kawlani_mid_thumbs_v2');
       if (!await thumbDir.exists()) {
         await thumbDir.create(recursive: true);
       }
@@ -591,6 +591,7 @@ class MediaProvider extends ChangeNotifier {
     }
   }
 
+  /// التقاط الصورة المصغرة من منتصف الفيديو (30%) عبر المحرك الأصلي وحفظها على القرص
   Future<Uint8List?> getThumbnailByIdOrEntity({
     required String videoId,
     AssetEntity? entity,
@@ -623,12 +624,24 @@ class MediaProvider extends ChangeNotifier {
       targetEntity ??= await AssetEntity.fromId(videoId);
       if (targetEntity == null) return null;
 
-      final bytes = await targetEntity.thumbnailDataWithSize(
+      Uint8List? bytes;
+      final filePath = await resolveEntityPathFast(targetEntity);
+      if (filePath != null && filePath.isNotEmpty) {
+        try {
+          bytes = await _exoChannel.invokeMethod<Uint8List>(
+            'extractMidThumbnail',
+            filePath,
+          );
+        } catch (_) {}
+      }
+
+      bytes ??= await targetEntity.thumbnailDataWithSize(
         const ThumbnailSize(360, 210),
         quality: 82,
       );
+
       if (bytes != null && bytes.isNotEmpty) {
-        if (thumbnailCache.length > 350) {
+        if (thumbnailCache.length > 400) {
           thumbnailCache.remove(thumbnailCache.keys.first);
         }
         thumbnailCache[videoId] = bytes;
@@ -654,47 +667,54 @@ class MediaProvider extends ChangeNotifier {
     }
   }
 
-  ({String subtitle, FolderCategory category}) _classifyFolderFast(
+  /// استخراج المسار الحقيقي الكامل للمجلد لتمييز المجلدات المتشابهة في الاسم
+  ({String subtitle, FolderCategory category}) _classifyFolderWithFullPath(
     AssetPathEntity path,
     String? relativePath,
   ) {
     final nameLower = path.name.toLowerCase();
-    final relLower = (relativePath ?? '').toLowerCase();
+    final cleanRel = (relativePath ?? '').trim();
+    final relLower = cleanRel.toLowerCase();
 
     final isExternalSd = relLower.contains('/storage/') &&
         !relLower.contains('/storage/emulated/0');
 
-    String locationHint = isExternalSd ? 'SD Card' : 'Internal Storage';
-    if (relLower.contains('android/media')) {
-      locationHint = '$locationHint • Android/media';
-    } else if (relLower.contains('dcim')) {
-      locationHint = '$locationHint • DCIM';
-    } else if (relLower.contains('movies')) {
-      locationHint = '$locationHint • Movies';
+    final String fullPathDisplay;
+    if (cleanRel.isEmpty) {
+      fullPathDisplay = '/storage/emulated/0/${path.name}';
+    } else if (cleanRel.startsWith('/')) {
+      fullPathDisplay = cleanRel.endsWith('/')
+          ? cleanRel.substring(0, cleanRel.length - 1)
+          : cleanRel;
+    } else {
+      final trimmed = cleanRel.endsWith('/')
+          ? cleanRel.substring(0, cleanRel.length - 1)
+          : cleanRel;
+      fullPathDisplay = '/storage/emulated/0/$trimmed';
     }
 
     if (isExternalSd) {
-      return (subtitle: locationHint, category: FolderCategory.sdCard);
+      return (subtitle: fullPathDisplay, category: FolderCategory.sdCard);
     }
     if (nameLower.contains('download') || relLower.contains('download')) {
-      return (subtitle: locationHint, category: FolderCategory.downloads);
+      return (subtitle: fullPathDisplay, category: FolderCategory.downloads);
     }
     if (nameLower.contains('camera') || relLower.contains('dcim/camera')) {
-      return (subtitle: locationHint, category: FolderCategory.camera);
+      return (subtitle: fullPathDisplay, category: FolderCategory.camera);
     }
     if (nameLower.contains('whatsapp')) {
-      return (subtitle: locationHint, category: FolderCategory.whatsapp);
+      return (subtitle: fullPathDisplay, category: FolderCategory.whatsapp);
     }
     if (nameLower.contains('telegram')) {
-      return (subtitle: locationHint, category: FolderCategory.telegram);
+      return (subtitle: fullPathDisplay, category: FolderCategory.telegram);
     }
     if (nameLower.contains('screenshot')) {
-      return (subtitle: locationHint, category: FolderCategory.screenshots);
+      return (subtitle: fullPathDisplay, category: FolderCategory.screenshots);
     }
     if (nameLower.contains('movie') || nameLower.contains('snaptube')) {
-      return (subtitle: locationHint, category: FolderCategory.movies);
+      return (subtitle: fullPathDisplay, category: FolderCategory.movies);
     }
-    return (subtitle: locationHint, category: FolderCategory.standard);
+    return (subtitle: fullPathDisplay, category: FolderCategory.standard);
   }
 
   Future<void> loadMoreVideos() async {
@@ -789,7 +809,7 @@ class MediaProvider extends ChangeNotifier {
                   ? sampleAssets.first.relativePath
                   : null;
 
-              final info = _classifyFolderFast(path, relPath);
+              final info = _classifyFolderWithFullPath(path, relPath);
               subtitles[path.id] = info.subtitle;
               categories[path.id] = info.category;
 
@@ -865,7 +885,9 @@ class MediaProvider extends ChangeNotifier {
   List<AssetPathEntity> get filteredFolders {
     var list = videoFolders.where((f) {
       if (searchQuery.isEmpty) return true;
-      return f.name.toLowerCase().contains(searchQuery.toLowerCase());
+      final q = searchQuery.toLowerCase();
+      final sub = (folderSubtitles[f.id] ?? '').toLowerCase();
+      return f.name.toLowerCase().contains(q) || sub.contains(q);
     }).toList();
 
     list.sort((a, b) {

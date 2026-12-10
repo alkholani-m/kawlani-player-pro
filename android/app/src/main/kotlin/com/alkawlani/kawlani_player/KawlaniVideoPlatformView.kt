@@ -18,7 +18,7 @@ class KawlaniVideoPlatformView(context: Context) : PlatformView {
         isFocusable = false
         setOnTouchListener { _, _ -> false }
         setShutterBackgroundColor(Color.BLACK)
-        setKeepContentOnPlayerReset(false)
+        setKeepContentOnPlayerReset(true)
         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
         player = KawlaniExoEngine.getOrCreatePlayer(context)
         (videoSurfaceView as? SurfaceView)?.apply {

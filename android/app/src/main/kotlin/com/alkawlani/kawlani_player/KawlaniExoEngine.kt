@@ -1,6 +1,8 @@
 package com.alkawlani.kawlani_player
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Handler
@@ -19,6 +21,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 @OptIn(UnstableApi::class)
@@ -29,6 +32,8 @@ object KawlaniExoEngine {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var progressRunnable: Runnable? = null
     private var completedDispatchedForCurrentItem = false
+
+    var onPlaybackStateChangedCallback: ((Boolean) -> Unit)? = null
 
     fun attachChannel(channel: MethodChannel) {
         eventChannel = channel
@@ -77,6 +82,7 @@ object KawlaniExoEngine {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 emitState()
+                onPlaybackStateChangedCallback?.invoke(isPlaying)
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -169,8 +175,6 @@ object KawlaniExoEngine {
             MediaItem.fromUri(uri)
         }
         val safeIdx = startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
-        player.stop()
-        player.clearMediaItems()
         player.setSeekParameters(SeekParameters.EXACT)
         player.setMediaItems(items, safeIdx, if (resumeMs > 1500L) resumeMs else C.TIME_UNSET)
         player.prepare()
@@ -195,6 +199,16 @@ object KawlaniExoEngine {
         exoPlayer?.pause()
     }
 
+    fun togglePlayPause() {
+        val p = exoPlayer ?: return
+        if (p.isPlaying) {
+            p.pause()
+        } else {
+            completedDispatchedForCurrentItem = false
+            p.play()
+        }
+    }
+
     fun seekTo(ms: Long) {
         completedDispatchedForCurrentItem = false
         exoPlayer?.seekTo(ms.coerceAtLeast(0L))
@@ -212,6 +226,57 @@ object KawlaniExoEngine {
     fun getCurrentPositionMs(): Long = exoPlayer?.currentPosition ?: 0L
     fun getDurationMs(): Long = (exoPlayer?.duration ?: 0L).coerceAtLeast(0L)
     fun isPlaying(): Boolean = exoPlayer?.isPlaying == true
+
+    /// استخراج صورة مصغرة نقية من منتصف الفيديو (30% من المدة) لتجنب الشاشات السوداء في البداية
+    fun extractMidVideoThumbnailBytes(context: Context, path: String): ByteArray? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            if (path.startsWith("content://")) {
+                retriever.setDataSource(context, Uri.parse(path))
+            } else {
+                retriever.setDataSource(path)
+            }
+            val durationMs = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION
+            )?.toLongOrNull() ?: 0L
+
+            val targetUs = when {
+                durationMs > 4_000L -> (durationMs * 300L) // 30% من مدة الفيديو بالميكروثانية
+                durationMs > 1_000L -> (durationMs * 500L) // 50% للفيديوهات القصيرة جداً
+                else -> 500_000L
+            }
+
+            val rawBmp = retriever.getFrameAtTime(
+                targetUs,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+            ) ?: retriever.getFrameAtTime(0L) ?: return null
+
+            val maxW = 360
+            val scale = if (rawBmp.width > maxW) maxW.toFloat() / rawBmp.width.toFloat() else 1f
+            val finalBmp = if (scale < 1f) {
+                Bitmap.createScaledBitmap(
+                    rawBmp,
+                    (rawBmp.width * scale).toInt().coerceAtLeast(1),
+                    (rawBmp.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else {
+                rawBmp
+            }
+
+            val stream = ByteArrayOutputStream()
+            finalBmp.compress(Bitmap.CompressFormat.JPEG, 82, stream)
+            if (finalBmp !== rawBmp) rawBmp.recycle()
+            rawBmp.recycle()
+            stream.toByteArray()
+        } catch (_: Exception) {
+            null
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {}
+        }
+    }
 
     private fun startProgressTicker() {
         progressRunnable?.let { mainHandler.removeCallbacks(it) }

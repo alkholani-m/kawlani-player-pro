@@ -113,6 +113,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _isLooping = false;
   bool _autoContinueNext = true;
   bool _backgroundAudioActive = false;
+  bool _isInPipMode = false;
   bool _isMuted = false;
   bool _isExiting = false;
   bool _isDisposed = false;
@@ -206,6 +207,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _videoHeight = widget.initialHeight;
 
     _exoChannel.setMethodCallHandler(_handleExoEvents);
+    _pipChannel.setMethodCallHandler(_handlePipEvents);
     _bgAudioChannel.setMethodCallHandler(_handleNativeNotificationAction);
     _volumeChannel.setMethodCallHandler(_handleNativeVolumeEvent);
     _syncInitialSystemVolume();
@@ -239,6 +241,32 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
 
     _startHideTimer();
+  }
+
+  /// استقبال أوامر نافذة PiP الخارجية (السابق / التالي / تغير وضع PiP)
+  Future<dynamic> _handlePipEvents(MethodCall call) async {
+    if (!mounted || _isDisposed) return;
+    switch (call.method) {
+      case 'onPipModeChanged':
+        final active = (call.arguments as bool?) ?? false;
+        setState(() {
+          _isInPipMode = active;
+          if (!active) {
+            _showControls = true;
+          }
+        });
+        if (!active) {
+          _windowChannel.invokeMethod('setImmersive', true);
+          _startHideTimer();
+        }
+        break;
+      case 'onPipPrevious':
+        await _playPreviousTrack();
+        break;
+      case 'onPipNext':
+        await _playNextTrack();
+        break;
+    }
   }
 
   Future<dynamic> _handleExoEvents(MethodCall call) async {
@@ -410,7 +438,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     } else if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
       _saveProgress();
-      if (!_backgroundAudioActive && _isPlaying) {
+      // عدم إيقاف الفيديو إذا كان المستخدم في وضع صورة داخل صورة (PiP) أو الصوت في الخلفية
+      if (!_isInPipMode && !_backgroundAudioActive && _isPlaying) {
         _exoChannel.invokeMethod('pause');
       } else if (_backgroundAudioActive) {
         _syncBackgroundNotification();
@@ -552,6 +581,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   void _toggleControls() {
+    if (_isInPipMode) return;
     setState(() => _showControls = !_showControls);
     if (_showControls) _startHideTimer();
   }
@@ -680,10 +710,20 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   Future<void> _enterPipMode() async {
     try {
-      await _pipChannel.invokeMethod('enterPip');
+      setState(() {
+        _isInPipMode = true;
+        _showControls = false;
+      });
+      await _pipChannel.invokeMethod('enterPip', {
+        'width': _videoWidth > 0 ? _videoWidth : 16,
+        'height': _videoHeight > 0 ? _videoHeight : 9,
+      });
     } catch (e) {
       if (mounted) {
-        setState(() => _playerError = 'PICTURE-IN-PICTURE ERROR:\n$e');
+        setState(() {
+          _isInPipMode = false;
+          _playerError = 'PICTURE-IN-PICTURE ERROR:\n$e';
+        });
       }
     }
   }
@@ -767,6 +807,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       _exoChannel.invokeMethod('pause');
     }
     _exoChannel.setMethodCallHandler(null);
+    _pipChannel.setMethodCallHandler(null);
     if (_mediaProvider?.bgAudioActive == true) {
       _mediaProvider!.attachBgNotificationHandler();
     } else {
@@ -940,7 +981,11 @@ class _PlayerScreenState extends State<PlayerScreen>
           },
         );
       },
-    );
+    ).whenComplete(() {
+      if (!_isDisposed) {
+        _windowChannel.invokeMethod('setImmersive', true);
+      }
+    });
   }
 
   void _showOptionsSheet() {
@@ -1080,7 +1125,11 @@ class _PlayerScreenState extends State<PlayerScreen>
           },
         );
       },
-    );
+    ).whenComplete(() {
+      if (!_isDisposed && !_isInPipMode) {
+        _windowChannel.invokeMethod('setImmersive', true);
+      }
+    });
   }
 
   Widget _optionButton(
@@ -1170,6 +1219,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     final maxMs = _durationMs > 0 ? _durationMs : 1;
     final ratio = (_positionMs / maxMs).clamp(0.0, 1.0);
     final viewPadding = MediaQuery.viewPaddingOf(context);
+    final showOverlayUi = !_isInPipMode && _showControls;
 
     return PopScope(
       canPop: false,
@@ -1194,30 +1244,31 @@ class _PlayerScreenState extends State<PlayerScreen>
                     )
                   : _buildHybridExoSurface(),
             ),
-            Positioned.fill(
-              child: KawlaniGestureOverlay(
-                currentPositionMs: _positionMs,
-                totalDurationMs: _durationMs,
-                onSeekToMs: _seekWithFastMode,
-                isScreenLocked: _isScreenLocked,
-                currentVolumePercent: _volumeBoostPercent,
-                onToggleControls: _toggleControls,
-                onTogglePlayPause: _togglePlayPauseInstant,
-                onHoldSpeedChanged: (holdSpeed) {
-                  if (_isDisposed) return;
-                  final targetSpeed = holdSpeed ?? _playbackSpeed;
-                  _exoChannel.invokeMethod('setSpeed', targetSpeed);
-                },
-                onVolumeBoostChanged: (vol) {
-                  setState(() {
-                    _volumeBoostPercent = vol;
-                    _isMuted = vol <= 0.5;
-                  });
-                },
-                child: const SizedBox.expand(),
+            if (!_isInPipMode)
+              Positioned.fill(
+                child: KawlaniGestureOverlay(
+                  currentPositionMs: _positionMs,
+                  totalDurationMs: _durationMs,
+                  onSeekToMs: _seekWithFastMode,
+                  isScreenLocked: _isScreenLocked,
+                  currentVolumePercent: _volumeBoostPercent,
+                  onToggleControls: _toggleControls,
+                  onTogglePlayPause: _togglePlayPauseInstant,
+                  onHoldSpeedChanged: (holdSpeed) {
+                    if (_isDisposed) return;
+                    final targetSpeed = holdSpeed ?? _playbackSpeed;
+                    _exoChannel.invokeMethod('setSpeed', targetSpeed);
+                  },
+                  onVolumeBoostChanged: (vol) {
+                    setState(() {
+                      _volumeBoostPercent = vol;
+                      _isMuted = vol <= 0.5;
+                    });
+                  },
+                  child: const SizedBox.expand(),
+                ),
               ),
-            ),
-            if (_hudStatusMessage != null)
+            if (!_isInPipMode && _hudStatusMessage != null)
               IgnorePointer(
                 child: Center(
                   child: KawlaniSnakeButtonVessel(
@@ -1239,7 +1290,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                   ),
                 ),
               ),
-            if (!_isScreenLocked && _showControls)
+            if (!_isScreenLocked && showOverlayUi)
               Positioned(
                 left: 10,
                 top: 0,
@@ -1256,7 +1307,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                   ),
                 ),
               ),
-            if (!_isScreenLocked && _showControls)
+            if (!_isScreenLocked && showOverlayUi)
               Positioned(
                 right: 10,
                 top: 0,
@@ -1308,7 +1359,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                   ),
                 ),
               ),
-            if (_isScreenLocked && _showControls)
+            if (_isScreenLocked && showOverlayUi)
               Positioned(
                 top: viewPadding.top + 16,
                 left: 20,
@@ -1320,7 +1371,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                   size: 48,
                 ),
               ),
-            if (!_isScreenLocked && _showControls) ...[
+            if (!_isScreenLocked && showOverlayUi) ...[
               Positioned(
                 top: 0,
                 left: 0,

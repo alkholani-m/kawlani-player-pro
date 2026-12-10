@@ -1,10 +1,14 @@
 package com.alkawlani.kawlani_player
 
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
+import android.graphics.drawable.Icon
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -12,6 +16,7 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Rational
 import android.view.WindowManager
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
@@ -22,9 +27,16 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        const val ACTION_PIP_PREV = "com.alkawlani.kawlani_player.PIP_PREV"
+        const val ACTION_PIP_PLAY_PAUSE = "com.alkawlani.kawlani_player.PIP_PLAY_PAUSE"
+        const val ACTION_PIP_NEXT = "com.alkawlani.kawlani_player.PIP_NEXT"
+    }
+
     private val bgAudioChannelName = "com.alkawlani.kawlani_player/background_audio"
     private val pipChannelName = "com.alkawlani.kawlani_player/pip"
     private val shareChannelName = "com.alkawlani.kawlani_player/share"
@@ -36,10 +48,13 @@ class MainActivity : FlutterActivity() {
     private val exoChannelName = "com.alkawlani.kawlani_player/exo_player"
 
     private var methodChannel: MethodChannel? = null
+    private var pipChannel: MethodChannel? = null
     private var volumeChannel: MethodChannel? = null
     private var externalMediaChannel: MethodChannel? = null
     private var exoChannel: MethodChannel? = null
     private var pendingExternalMedia: Map<String, Any>? = null
+
+    private val thumbExecutor = Executors.newFixedThreadPool(2)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,6 +76,95 @@ class MainActivity : FlutterActivity() {
                 controller.show(WindowInsetsCompat.Type.systemBars())
             }
         }
+    }
+
+    private val pipActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                ACTION_PIP_PREV -> {
+                    runOnUiThread {
+                        pipChannel?.invokeMethod("onPipPrevious", null)
+                    }
+                }
+                ACTION_PIP_PLAY_PAUSE -> {
+                    KawlaniExoEngine.togglePlayPause()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode) {
+                        updatePipParams(KawlaniExoEngine.isPlaying())
+                    }
+                }
+                ACTION_PIP_NEXT -> {
+                    runOnUiThread {
+                        pipChannel?.invokeMethod("onPipNext", null)
+                    }
+                }
+            }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun buildPipParams(isPlaying: Boolean, aspectW: Int = 16, aspectH: Int = 9): PictureInPictureParams {
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+
+        val prevIntent = PendingIntent.getBroadcast(
+            this, 101, Intent(ACTION_PIP_PREV).setPackage(packageName), flags
+        )
+        val playPauseIntent = PendingIntent.getBroadcast(
+            this, 102, Intent(ACTION_PIP_PLAY_PAUSE).setPackage(packageName), flags
+        )
+        val nextIntent = PendingIntent.getBroadcast(
+            this, 103, Intent(ACTION_PIP_NEXT).setPackage(packageName), flags
+        )
+
+        val prevAction = RemoteAction(
+            Icon.createWithResource(this, android.R.drawable.ic_media_previous),
+            "Previous",
+            "Previous Video",
+            prevIntent
+        )
+        val playPauseAction = RemoteAction(
+            Icon.createWithResource(
+                this,
+                if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+            ),
+            if (isPlaying) "Pause" else "Play",
+            if (isPlaying) "Pause Video" else "Play Video",
+            playPauseIntent
+        )
+        val nextAction = RemoteAction(
+            Icon.createWithResource(this, android.R.drawable.ic_media_next),
+            "Next",
+            "Next Video",
+            nextIntent
+        )
+
+        val safeW = if (aspectW > 0) aspectW else 16
+        val safeH = if (aspectH > 0) aspectH else 9
+        val ratioValue = safeW.toFloat() / safeH.toFloat()
+        val clampedRatio = when {
+            ratioValue < 0.45f -> Rational(9, 20)
+            ratioValue > 2.35f -> Rational(21, 9)
+            else -> Rational(safeW, safeH)
+        }
+
+        return PictureInPictureParams.Builder()
+            .setAspectRatio(clampedRatio)
+            .setActions(listOf(prevAction, playPauseAction, nextAction))
+            .build()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun updatePipParams(isPlaying: Boolean) {
+        try {
+            setPictureInPictureParams(buildPipParams(isPlaying))
+        } catch (_: Exception) {}
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pipChannel?.invokeMethod("onPipModeChanged", isInPictureInPictureMode)
     }
 
     private val systemVolumeReceiver = object : BroadcastReceiver() {
@@ -169,6 +273,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         registerVolumeReceiver()
+        registerPipReceiver()
 
         flutterEngine
             .platformViewsController
@@ -176,6 +281,13 @@ class MainActivity : FlutterActivity() {
             .registerViewFactory("kawlani_exo_surface", KawlaniVideoViewFactory())
 
         KawlaniExoEngine.getOrCreatePlayer(this)
+        KawlaniExoEngine.onPlaybackStateChangedCallback = { playing ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode) {
+                runOnUiThread {
+                    updatePipParams(playing)
+                }
+            }
+        }
 
         exoChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, exoChannelName)
         KawlaniExoEngine.attachChannel(exoChannel!!)
@@ -234,6 +346,19 @@ class MainActivity : FlutterActivity() {
                         val mode = (call.arguments as? String) ?: "contain"
                         KawlaniVideoPlatformView.activeView?.setFitMode(mode)
                         result.success(true)
+                    }
+                    "extractMidThumbnail" -> {
+                        val path = call.arguments as? String
+                        if (path.isNullOrEmpty()) {
+                            result.success(null)
+                        } else {
+                            thumbExecutor.execute {
+                                val bytes = KawlaniExoEngine.extractMidVideoThumbnailBytes(this, path)
+                                runOnUiThread {
+                                    result.success(bytes)
+                                }
+                            }
+                        }
                     }
                     "getPositionMs" -> {
                         result.success(KawlaniExoEngine.getCurrentPositionMs())
@@ -419,26 +544,27 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, pipChannelName)
-            .setMethodCallHandler { call, result ->
-                if (call.method == "enterPip") {
-                    try {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            val params = PictureInPictureParams.Builder()
-                                .setAspectRatio(Rational(16, 9))
-                                .build()
-                            enterPictureInPictureMode(params)
-                            result.success(true)
-                        } else {
-                            result.error("PIP_UNSUPPORTED", "Android 8.0+ required for PiP", null)
-                        }
-                    } catch (e: Exception) {
-                        result.error("PIP_ERROR", e.message, null)
+        pipChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, pipChannelName)
+        pipChannel?.setMethodCallHandler { call, result ->
+            if (call.method == "enterPip") {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        val args = call.arguments as? Map<*, *>
+                        val w = (args?.get("width") as? Number)?.toInt() ?: 16
+                        val h = (args?.get("height") as? Number)?.toInt() ?: 9
+                        val params = buildPipParams(KawlaniExoEngine.isPlaying(), w, h)
+                        enterPictureInPictureMode(params)
+                        result.success(true)
+                    } else {
+                        result.error("PIP_UNSUPPORTED", "Android 8.0+ required for PiP", null)
                     }
-                } else {
-                    result.notImplemented()
+                } catch (e: Exception) {
+                    result.error("PIP_ERROR", e.message, null)
                 }
+            } else {
+                result.notImplemented()
             }
+        }
 
         methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, bgAudioChannelName)
         KawlaniMediaService.onMediaCommand = { method, args ->
@@ -490,11 +616,28 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    private fun registerPipReceiver() {
+        val filter = IntentFilter().apply {
+            addAction(ACTION_PIP_PREV)
+            addAction(ACTION_PIP_PLAY_PAUSE)
+            addAction(ACTION_PIP_NEXT)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            pipActionReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+    }
+
     override fun onDestroy() {
         try {
+            thumbExecutor.shutdownNow()
+            KawlaniExoEngine.onPlaybackStateChangedCallback = null
             KawlaniMediaService.onMediaCommand = null
             KawlaniExoEngine.release()
             unregisterReceiver(systemVolumeReceiver)
+            unregisterReceiver(pipActionReceiver)
         } catch (_: Exception) {}
         super.onDestroy()
     }
