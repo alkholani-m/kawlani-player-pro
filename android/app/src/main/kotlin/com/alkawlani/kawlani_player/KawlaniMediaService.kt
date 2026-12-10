@@ -14,14 +14,19 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.media.MediaMetadata
 import android.media.MediaMetadataRetriever
+import android.media.ThumbnailUtils
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.MediaStore
+import android.util.Size
 import androidx.core.content.ContextCompat
+import java.io.File
 import java.util.concurrent.Executors
 
 class KawlaniMediaService : Service() {
@@ -49,6 +54,7 @@ class KawlaniMediaService : Service() {
     private var currentTitle: String = "KAWLANI Player"
     private var currentPath: String? = null
     private var currentThumb: Bitmap? = null
+    private var defaultAccentColor: Int = 0xFF10B981.toInt()
     private var dominantColor: Int = 0xFF10B981.toInt()
     private var isLooping: Boolean = false
     private var autoContinue: Boolean = true
@@ -118,21 +124,24 @@ class KawlaniMediaService : Service() {
             ACTION_START_OR_UPDATE, null -> {
                 if (intent != null) {
                     currentTitle = intent.getStringExtra("title") ?: currentTitle
-                    if (intent.hasExtra("accentColor") && currentThumb == null) {
-                        dominantColor = intent.getIntExtra("accentColor", dominantColor)
+                    if (intent.hasExtra("accentColor")) {
+                        defaultAccentColor = intent.getIntExtra("accentColor", defaultAccentColor)
+                        if (currentThumb == null) {
+                            dominantColor = defaultAccentColor
+                        }
                     }
                     isLooping = intent.getBooleanExtra("loop", isLooping)
                     autoContinue = intent.getBooleanExtra("autoContinue", autoContinue)
                     isPlaying = intent.getBooleanExtra("isPlaying", isPlaying)
 
                     val newPath = intent.getStringExtra("path")
-                    if (!newPath.isNullOrEmpty() && newPath != currentPath) {
+                    if (!newPath.isNullOrEmpty() && (newPath != currentPath || currentThumb == null)) {
                         currentPath = newPath
                         currentThumb = null
-                        // استخراج الصورة المصغرة في خيط خلفي لمنع تجمد الواجهة
+                        dominantColor = defaultAccentColor
                         bgExecutor.execute {
                             val bmp = extractVideoThumbnail(newPath)
-                            val color = bmp?.let { extractDominantColor(it) } ?: dominantColor
+                            val color = bmp?.let { extractDominantColor(it) } ?: defaultAccentColor
                             mainHandler.post {
                                 if (currentPath == newPath) {
                                     currentThumb = bmp
@@ -175,6 +184,8 @@ class KawlaniMediaService : Service() {
 
     private fun stopSelfSafely() {
         try {
+            currentPath = null
+            currentThumb = null
             if (wakeLock?.isHeld == true) {
                 wakeLock?.release()
             }
@@ -373,10 +384,25 @@ class KawlaniMediaService : Service() {
     }
 
     private fun extractVideoThumbnail(path: String): Bitmap? {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !path.startsWith("content://")) {
+                val file = File(path)
+                if (file.exists()) {
+                    val bmp = ThumbnailUtils.createVideoThumbnail(file, Size(320, 320), null)
+                    if (bmp != null) return bmp
+                }
+            }
+        } catch (_: Exception) {}
+
         val retriever = MediaMetadataRetriever()
         return try {
-            retriever.setDataSource(path)
+            if (path.startsWith("content://")) {
+                retriever.setDataSource(this, Uri.parse(path))
+            } else {
+                retriever.setDataSource(path)
+            }
             retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(0L)
         } catch (_: Exception) {
             null
         } finally {
@@ -402,13 +428,13 @@ class KawlaniMediaService : Service() {
                     count++
                 }
             }
-            if (count == 0L) return dominantColor
+            if (count == 0L) return defaultAccentColor
             val r = ((rSum / count) * 0.72).toInt().coerceIn(25, 210)
             val g = ((gSum / count) * 0.72).toInt().coerceIn(25, 210)
             val b = ((bSum / count) * 0.72).toInt().coerceIn(25, 210)
             Color.rgb(r, g, b)
         } catch (_: Exception) {
-            dominantColor
+            defaultAccentColor
         }
     }
 

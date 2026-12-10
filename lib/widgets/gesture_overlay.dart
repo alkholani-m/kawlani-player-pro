@@ -5,6 +5,8 @@ import 'package:screen_brightness/screen_brightness.dart';
 import '../screens/settings_screen.dart';
 import 'kawlani_snake_widgets.dart';
 
+enum _DragAxis { none, verticalBrightness, verticalVolume, horizontalSeek }
+
 class KawlaniGestureOverlay extends StatefulWidget {
   final Widget child;
   final int currentPositionMs;
@@ -55,10 +57,11 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
 
   double _brightness = 0.5;
   late double _volumeBoost;
-  bool _isLeftDrag = false;
-  bool _isVerticalDrag = false;
+  _DragAxis _dragAxis = _DragAxis.none;
+  Offset _panStartGlobal = Offset.zero;
   Duration _seekPreview = Duration.zero;
   double _accumulatedDx = 0.0;
+  int _lastSentSysVol = -1;
 
   @override
   void initState() {
@@ -70,7 +73,8 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
   @override
   void didUpdateWidget(covariant KawlaniGestureOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if ((widget.currentVolumePercent - _volumeBoost).abs() > 0.5) {
+    if (_dragAxis == _DragAxis.none &&
+        (widget.currentVolumePercent - _volumeBoost).abs() > 0.5) {
       _volumeBoost = widget.currentVolumePercent;
     }
   }
@@ -147,7 +151,7 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
   }
 
   void _startHoldSpeed(LongPressStartDetails details) {
-    if (widget.isScreenLocked) return;
+    if (widget.isScreenLocked || _dragAxis != _DragAxis.none) return;
     setState(() {
       _isHoldingSpeed = true;
       _holdSpeedIndex = 0;
@@ -177,10 +181,110 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
     }
   }
 
+  void _onPanStart(DragStartDetails details) {
+    if (widget.isScreenLocked || _isHoldingSpeed) return;
+    _dragAxis = _DragAxis.none;
+    _panStartGlobal = details.globalPosition;
+    _accumulatedDx = 0.0;
+    _seekPreview = Duration(milliseconds: widget.currentPositionMs);
+  }
+
+  void _onPanUpdate(DragUpdateDetails details) {
+    if (widget.isScreenLocked || _isHoldingSpeed) return;
+    final screenSize = MediaQuery.of(context).size;
+
+    // حسم اتجاه السحب وقفله من أول حركة واضحة (6 بكسل)
+    if (_dragAxis == _DragAxis.none) {
+      final diff = details.globalPosition - _panStartGlobal;
+      if (diff.distance < 6.0) return;
+      if (diff.dy.abs() >= diff.dx.abs()) {
+        _dragAxis = _panStartGlobal.dx < screenSize.width * 0.5
+            ? _DragAxis.verticalBrightness
+            : _DragAxis.verticalVolume;
+      } else {
+        _dragAxis = _DragAxis.horizontalSeek;
+      }
+    }
+
+    if (_dragAxis == _DragAxis.verticalBrightness) {
+      final delta = -details.delta.dy / (screenSize.height * 0.62);
+      _brightness = (_brightness + delta).clamp(0.02, 1.0);
+      ScreenBrightness().setApplicationScreenBrightness(_brightness).catchError((_) {});
+      _showHud(
+        '${(_brightness * 100).round()}%',
+        Icons.brightness_6_rounded,
+        progress: _brightness,
+      );
+    } else if (_dragAxis == _DragAxis.verticalVolume) {
+      final delta = -details.delta.dy / (screenSize.height * 0.62);
+      _volumeBoost = (_volumeBoost + delta * 130.0).clamp(0.0, 130.0);
+
+      final rounded = _volumeBoost.round();
+      if (rounded != _lastSentSysVol) {
+        _lastSentSysVol = rounded;
+        if (_volumeBoost <= 100.0) {
+          _volumeChannel
+              .invokeMethod('setSystemVolume', {'percent': _volumeBoost})
+              .catchError((_) {});
+          _exoChannel.invokeMethod('setVolumeBoost', 100.0).catchError((_) {});
+        } else {
+          _volumeChannel
+              .invokeMethod('setSystemVolume', {'percent': 100.0})
+              .catchError((_) {});
+          _exoChannel
+              .invokeMethod('setVolumeBoost', _volumeBoost)
+              .catchError((_) {});
+        }
+      }
+      widget.onVolumeBoostChanged?.call(_volumeBoost);
+
+      final extra = ((_volumeBoost - 100.0).clamp(0.0, 30.0)).round();
+      final label = extra > 0 ? '100% +$extra%' : '${_volumeBoost.round()}%';
+      _showHud(
+        label,
+        _volumeBoost <= 0.5
+            ? Icons.volume_off_rounded
+            : Icons.volume_up_rounded,
+        progress: _volumeBoost / 130.0,
+        isBoost: extra > 0,
+      );
+    } else if (_dragAxis == _DragAxis.horizontalSeek) {
+      final dur = Duration(milliseconds: widget.totalDurationMs);
+      if (dur <= Duration.zero) return;
+      _accumulatedDx += details.delta.dx;
+      final offsetSec = (_accumulatedDx / screenSize.width * 90).round();
+      final currentPos = Duration(milliseconds: widget.currentPositionMs);
+      final rawTarget = currentPos + Duration(seconds: offsetSec);
+      if (rawTarget < Duration.zero) {
+        _seekPreview = Duration.zero;
+      } else if (rawTarget > dur) {
+        _seekPreview = dur;
+      } else {
+        _seekPreview = rawTarget;
+      }
+      _showHud(
+        '${_formatDuration(_seekPreview)} / ${_formatDuration(dur)}',
+        offsetSec >= 0
+            ? Icons.fast_forward_rounded
+            : Icons.fast_rewind_rounded,
+      );
+    }
+  }
+
+  void _onPanEnd(DragEndDetails _) {
+    if (_dragAxis == _DragAxis.horizontalSeek &&
+        !widget.isScreenLocked &&
+        _accumulatedDx.abs() > 8) {
+      widget.onSeekToMs?.call(_seekPreview.inMilliseconds);
+    }
+    _dragAxis = _DragAxis.none;
+    _accumulatedDx = 0.0;
+    _lastSentSysVol = -1;
+  }
+
   @override
   Widget build(BuildContext context) {
     final accent = AppThemeController.activeTheme.value.primaryColor;
-    final screenSize = MediaQuery.of(context).size;
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -191,97 +295,16 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
       onLongPressMoveUpdate: _updateHoldSpeed,
       onLongPressEnd: (_) => _stopHoldSpeed(),
       onLongPressCancel: _stopHoldSpeed,
-      onVerticalDragStart: (details) {
-        if (widget.isScreenLocked || _isHoldingSpeed) return;
-        _isVerticalDrag = true;
-        _isLeftDrag = details.globalPosition.dx < screenSize.width * 0.5;
-      },
-      onVerticalDragUpdate: (details) async {
-        if (widget.isScreenLocked || !_isVerticalDrag || _isHoldingSpeed) {
-          return;
-        }
-        final delta = -details.delta.dy / (screenSize.height * 0.65);
-
-        if (_isLeftDrag) {
-          _brightness = (_brightness + delta).clamp(0.02, 1.0);
-          try {
-            await ScreenBrightness().setApplicationScreenBrightness(_brightness);
-          } catch (_) {}
-          _showHud(
-            '${(_brightness * 100).round()}%',
-            Icons.brightness_6_rounded,
-            progress: _brightness,
-          );
-        } else {
-          _volumeBoost = (_volumeBoost + delta * 130.0).clamp(0.0, 130.0);
-          try {
-            if (_volumeBoost <= 100.0) {
-              await _volumeChannel.invokeMethod('setSystemVolume', {
-                'percent': _volumeBoost,
-              });
-              await _exoChannel.invokeMethod('setVolumeBoost', 100.0);
-            } else {
-              await _volumeChannel.invokeMethod('setSystemVolume', {
-                'percent': 100.0,
-              });
-              await _exoChannel.invokeMethod('setVolumeBoost', _volumeBoost);
-            }
-          } catch (_) {}
-          widget.onVolumeBoostChanged?.call(_volumeBoost);
-
-          final extra = ((_volumeBoost - 100.0).clamp(0.0, 30.0)).round();
-          final label = extra > 0
-              ? '100% +$extra%'
-              : '${_volumeBoost.round()}%';
-          _showHud(
-            label,
-            _volumeBoost <= 0.5
-                ? Icons.volume_off_rounded
-                : Icons.volume_up_rounded,
-            progress: _volumeBoost / 130.0,
-            isBoost: extra > 0,
-          );
-        }
-      },
-      onVerticalDragEnd: (_) => _isVerticalDrag = false,
-      onHorizontalDragStart: (_) {
-        if (widget.isScreenLocked || _isHoldingSpeed) return;
-        _accumulatedDx = 0.0;
-        _seekPreview = Duration(milliseconds: widget.currentPositionMs);
-      },
-      onHorizontalDragUpdate: (details) {
-        if (widget.isScreenLocked || _isHoldingSpeed) return;
-        final dur = Duration(milliseconds: widget.totalDurationMs);
-        if (dur <= Duration.zero) return;
-        _accumulatedDx += details.delta.dx;
-        final offsetSec = (_accumulatedDx / screenSize.width * 90).round();
-        final currentPos = Duration(milliseconds: widget.currentPositionMs);
-        final rawTarget = currentPos + Duration(seconds: offsetSec);
-        if (rawTarget < Duration.zero) {
-          _seekPreview = Duration.zero;
-        } else if (rawTarget > dur) {
-          _seekPreview = dur;
-        } else {
-          _seekPreview = rawTarget;
-        }
-        _showHud(
-          '${_formatDuration(_seekPreview)} / ${_formatDuration(dur)}',
-          offsetSec >= 0
-              ? Icons.fast_forward_rounded
-              : Icons.fast_rewind_rounded,
-        );
-      },
-      onHorizontalDragEnd: (_) {
-        if (widget.isScreenLocked) return;
-        if (_accumulatedDx.abs() > 8) {
-          widget.onSeekToMs?.call(_seekPreview.inMilliseconds);
-        }
+      onPanStart: _onPanStart,
+      onPanUpdate: _onPanUpdate,
+      onPanEnd: _onPanEnd,
+      onPanCancel: () {
+        _dragAxis = _DragAxis.none;
         _accumulatedDx = 0.0;
       },
       child: Stack(
         children: [
           widget.child,
-          // أفاعي السرعة الصغيرة الشفافة المتحركة في مكانها (2.0x | 2.2x | 2.5x | 3.0x)
           if (_isHoldingSpeed)
             Positioned(
               top: 34,
@@ -333,7 +356,6 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
                 ),
               ),
             ),
-          // إناء الأفعى للصوت والإضاءة (KawlaniSnakeVessel)
           if (_hudText != null && _hudIcon != null)
             Center(
               child: _hudProgress != null

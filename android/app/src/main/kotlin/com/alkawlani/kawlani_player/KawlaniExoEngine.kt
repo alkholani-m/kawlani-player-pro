@@ -28,6 +28,7 @@ object KawlaniExoEngine {
     private var eventChannel: MethodChannel? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var progressRunnable: Runnable? = null
+    private var completedDispatchedForCurrentItem = false
 
     fun attachChannel(channel: MethodChannel) {
         eventChannel = channel
@@ -38,10 +39,10 @@ object KawlaniExoEngine {
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                12_000, // minBufferMs
-                45_000, // maxBufferMs
-                120,    // bufferForPlaybackMs (بدء فوري للإطار الأول)
-                800     // bufferForPlaybackAfterRebufferMs
+                12_000,
+                45_000,
+                120,
+                800
             )
             .build()
 
@@ -61,13 +62,15 @@ object KawlaniExoEngine {
             .setSeekForwardIncrementMs(10_000)
             .build().apply {
                 videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+                repeatMode = Player.REPEAT_MODE_OFF
                 playWhenReady = true
             }
 
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 emitState()
-                if (playbackState == Player.STATE_ENDED) {
+                if (playbackState == Player.STATE_ENDED && !completedDispatchedForCurrentItem) {
+                    completedDispatchedForCurrentItem = true
                     eventChannel?.invokeMethod("onExoCompleted", null)
                 }
             }
@@ -89,6 +92,7 @@ object KawlaniExoEngine {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                completedDispatchedForCurrentItem = false
                 eventChannel?.invokeMethod(
                     "onExoIndexChanged",
                     player.currentMediaItemIndex
@@ -155,6 +159,7 @@ object KawlaniExoEngine {
         resumeMs: Long
     ) {
         val player = getOrCreatePlayer(context)
+        completedDispatchedForCurrentItem = false
         val items = paths.map { p ->
             val uri = if (p.startsWith("content://") || p.startsWith("http")) {
                 Uri.parse(p)
@@ -164,6 +169,8 @@ object KawlaniExoEngine {
             MediaItem.fromUri(uri)
         }
         val safeIdx = startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+        player.stop()
+        player.clearMediaItems()
         player.setSeekParameters(SeekParameters.EXACT)
         player.setMediaItems(items, safeIdx, if (resumeMs > 1500L) resumeMs else C.TIME_UNSET)
         player.prepare()
@@ -173,12 +180,14 @@ object KawlaniExoEngine {
     fun seekToIndex(index: Int, resumeMs: Long = 0L) {
         val player = exoPlayer ?: return
         if (index in 0 until player.mediaItemCount) {
+            completedDispatchedForCurrentItem = false
             player.seekTo(index, if (resumeMs > 1500L) resumeMs else 0L)
             player.playWhenReady = true
         }
     }
 
     fun play() {
+        completedDispatchedForCurrentItem = false
         exoPlayer?.play()
     }
 
@@ -187,6 +196,7 @@ object KawlaniExoEngine {
     }
 
     fun seekTo(ms: Long) {
+        completedDispatchedForCurrentItem = false
         exoPlayer?.seekTo(ms.coerceAtLeast(0L))
         emitState()
     }

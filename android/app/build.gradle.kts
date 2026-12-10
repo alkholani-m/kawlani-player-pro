@@ -1,4 +1,4 @@
-import java.util.Properties
+﻿import java.util.Properties
 import java.io.FileInputStream
 
 plugins {
@@ -30,6 +30,9 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         multiDexEnabled = true
+        ndk {
+            abiFilters.add("arm64-v8a")
+        }
     }
 
     signingConfigs {
@@ -67,6 +70,7 @@ kotlin {
 flutter {
     source = "../.."
 }
+
 dependencies {
     val media3Version = "1.5.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")

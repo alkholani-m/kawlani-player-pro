@@ -42,6 +42,15 @@ class PlayerQueueItem {
         filePath = f?.path;
       }
     }
+    if ((filePath == null || filePath!.isEmpty) && id.isNotEmpty) {
+      try {
+        final entity = await AssetEntity.fromId(id);
+        if (entity != null) {
+          final f = await entity.file;
+          filePath = f?.path;
+        }
+      } catch (_) {}
+    }
     return filePath;
   }
 }
@@ -107,7 +116,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _isMuted = false;
   bool _isExiting = false;
   bool _isDisposed = false;
-  bool _isSwitchingTrack = false;
+  int _switchToken = 0;
 
   double _playbackSpeed = 1.0;
   double _volumeBoostPercent = 100.0;
@@ -138,32 +147,47 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (_currentId.isNotEmpty) {
         _mediaProvider!.markVideoAsSeen(_currentId);
       }
-      if (!_queueHydratedFromProvider &&
-          _queue.length <= 1 &&
-          _mediaProvider!.allVideos.length > 1) {
+      if (!_queueHydratedFromProvider && _queue.length <= 1) {
         _queueHydratedFromProvider = true;
-        final all = _mediaProvider!.allVideos;
-        final built = all
-            .map(
-              (v) => PlayerQueueItem(
-                id: v.id,
-                title: v.title ?? 'Video',
-                filePath: v.id == widget.mediaId
-                    ? widget.filePath
-                    : _mediaProvider!.resolvedPathCache[v.id],
-                asset: v,
-                initialWidth: v.width,
-                initialHeight: v.height,
+        final orderedList = _mediaProvider!.filteredVideos.isNotEmpty
+            ? _mediaProvider!.filteredVideos
+            : _mediaProvider!.allVideos;
+
+        if (orderedList.length > 1) {
+          final built = orderedList
+              .map(
+                (v) => PlayerQueueItem(
+                  id: v.id,
+                  title: v.title ?? 'Video',
+                  filePath: v.id == widget.mediaId
+                      ? widget.filePath
+                      : _mediaProvider!.resolvedPathCache[v.id],
+                  asset: v,
+                  initialWidth: v.width,
+                  initialHeight: v.height,
+                ),
+              )
+              .toList();
+          final foundIdx = built.indexWhere(
+            (item) =>
+                item.id == widget.mediaId || item.filePath == widget.filePath,
+          );
+          if (foundIdx >= 0) {
+            _queue = built;
+            _currentIndex = foundIdx;
+          } else {
+            _queue = [
+              PlayerQueueItem(
+                id: widget.mediaId,
+                title: widget.title,
+                filePath: widget.filePath,
+                initialWidth: widget.initialWidth,
+                initialHeight: widget.initialHeight,
               ),
-            )
-            .toList();
-        final foundIdx = built.indexWhere(
-          (item) =>
-              item.id == widget.mediaId || item.filePath == widget.filePath,
-        );
-        if (foundIdx >= 0) {
-          _queue = built;
-          _currentIndex = foundIdx;
+              ...built,
+            ];
+            _currentIndex = 0;
+          }
         }
       }
     }
@@ -248,17 +272,6 @@ class _PlayerScreenState extends State<PlayerScreen>
         }
         break;
       case 'onExoIndexChanged':
-        final idx = (call.arguments as num?)?.toInt();
-        if (idx != null && idx >= 0 && idx < _queue.length) {
-          if (idx != _currentIndex) {
-            setState(() {
-              _currentIndex = idx;
-              _activeResolvedPath = _queue[idx].filePath ?? _activeResolvedPath;
-              _positionMs = 0;
-            });
-            _mediaProvider?.markVideoAsSeen(_queue[idx].id);
-          }
-        }
         break;
       case 'onExoCompleted':
         if (!_isLooping && _autoContinueNext && _hasNext) {
@@ -332,48 +345,47 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Future<void> _playAtIndex(int index) async {
-    if (_isDisposed ||
-        _isSwitchingTrack ||
-        index < 0 ||
-        index >= _queue.length) {
-      return;
+    if (_isDisposed || index < 0 || index >= _queue.length) return;
+    final myToken = ++_switchToken;
+
+    _saveProgress();
+    final nextItem = _queue[index];
+
+    setState(() {
+      _currentIndex = index;
+      _positionMs = 0;
+      _isPlaying = true;
+      _playerError = null;
+    });
+
+    final resolved = await nextItem.resolvePath(_mediaProvider);
+    if (_isDisposed || myToken != _switchToken) return;
+    if (resolved == null || resolved.isEmpty) return;
+
+    _activeResolvedPath = resolved;
+    final resumeMs = _mediaProvider?.getSavedPositionMs(
+          resolved,
+          mediaId: nextItem.id,
+        ) ??
+        0;
+
+    await _exoChannel.invokeMethod('setPlaylistAndPlay', {
+      'paths': [resolved],
+      'startIndex': 0,
+      'resumeMs': resumeMs,
+    });
+    if (_isDisposed || myToken != _switchToken) return;
+
+    await _exoChannel.invokeMethod('setSpeed', _playbackSpeed);
+    await _exoChannel.invokeMethod('setRepeatOne', _isLooping);
+
+    _mediaProvider?.markVideoAsSeen(nextItem.id);
+    if (_backgroundAudioActive) {
+      await _syncBackgroundNotification(isPlaying: true);
     }
-    _isSwitchingTrack = true;
-    try {
-      _saveProgress();
-      final nextItem = _queue[index];
-      final resolved = await nextItem.resolvePath(_mediaProvider);
-      if (resolved == null || resolved.isEmpty) return;
-
-      final resumeMs = _mediaProvider?.getSavedPositionMs(
-            resolved,
-            mediaId: nextItem.id,
-          ) ??
-          0;
-
-      setState(() {
-        _currentIndex = index;
-        _activeResolvedPath = resolved;
-        _positionMs = 0;
-        _isPlaying = true;
-        _playerError = null;
-      });
-
-      await _exoChannel.invokeMethod('setPlaylistAndPlay', {
-        'paths': [resolved],
-        'startIndex': 0,
-        'resumeMs': resumeMs,
-      });
-      await _exoChannel.invokeMethod('setSpeed', _playbackSpeed);
-      await _exoChannel.invokeMethod('setRepeatOne', _isLooping);
-
-      _mediaProvider?.markVideoAsSeen(nextItem.id);
-      _startHideTimer();
-      // ignore: unawaited_futures
-      _preResolveSurroundingPaths();
-    } finally {
-      _isSwitchingTrack = false;
-    }
+    _startHideTimer();
+    // ignore: unawaited_futures
+    _preResolveSurroundingPaths();
   }
 
   void _seekWithFastMode(int targetMs) {
