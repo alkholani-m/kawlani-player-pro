@@ -1185,41 +1185,21 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildAppBarTitle(
+ Widget _buildAppBarTitle(
       Color accent, Color textColor, Color subTextColor) {
-    if (_currentTab == 1) {
-      return Text(
-        'Videos',
-        style: TextStyle(
-          color: textColor,
-          fontWeight: FontWeight.w900,
-          fontSize: 21,
-          letterSpacing: 0.4,
-        ),
-      );
-    }
-    if (_currentTab == 2) {
-      return Text(
-        'Music',
-        style: TextStyle(
-          color: textColor,
-          fontWeight: FontWeight.w900,
-          fontSize: 21,
-          letterSpacing: 0.4,
-        ),
-      );
-    }
-    if (_currentTab == 3) {
-      return Text(
-        'Settings',
-        style: TextStyle(
-          color: textColor,
-          fontWeight: FontWeight.w900,
-          fontSize: 21,
-          letterSpacing: 0.4,
-        ),
-      );
-    }
+    final String mainLabel = switch (_currentTab) {
+      1 => 'VIDEOS',
+      2 => 'MUSIC',
+      3 => 'SETTINGS',
+      _ => 'KAWLANI',
+    };
+
+    final String subLabel = switch (_currentTab) {
+      1 => 'VIDEO STREAM',
+      2 => 'AUDIO ENGINE',
+      3 => 'PREFERENCES',
+      _ => 'VIPER ENGINE',
+    };
 
     return Row(
       children: [
@@ -1238,9 +1218,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   shaderCallback: (bounds) => LinearGradient(
                     colors: [textColor, accent],
                   ).createShader(bounds),
-                  child: const Text(
-                    'KAWLANI',
-                    style: TextStyle(
+                  child: Text(
+                    mainLabel,
+                    style: const TextStyle(
                       color: Colors.white,
                       fontWeight: FontWeight.w900,
                       fontStyle: FontStyle.italic,
@@ -1275,7 +1255,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
             ),
             Text(
-              'VIPER ENGINE',
+              subLabel,
               style: TextStyle(
                 color: subTextColor,
                 fontSize: 8.5,
@@ -1288,7 +1268,6 @@ class _HomeScreenState extends State<HomeScreen> {
       ],
     );
   }
-
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<MediaProvider>();
@@ -2398,18 +2377,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 fit: BoxFit.cover,
                                 gaplessPlayback: true,
                               )
-                            : Image(
-                                image: AssetEntityImageProvider(
-                                  audio,
-                                  isOriginal: false,
-                                  thumbnailSize: const ThumbnailSize(160, 160),
-                                ),
-                                fit: BoxFit.cover,
-                                gaplessPlayback: true,
-                                errorBuilder: (_, __, ___) => Icon(
-                                    Icons.music_note_rounded,
-                                    color: accent),
-                              ),
+                            : Icon(Icons.music_note_rounded, color: accent),
                       ),
                     ),
                     const SizedBox(width: 13),
