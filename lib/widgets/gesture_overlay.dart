@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:screen_brightness/screen_brightness.dart';
 import '../screens/settings_screen.dart';
 import 'kawlani_snake_widgets.dart';
 
@@ -40,6 +39,8 @@ class KawlaniGestureOverlay extends StatefulWidget {
 class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
   static const _volumeChannel =
       MethodChannel('com.alkawlani.kawlani_player/system_volume');
+  static const _brightnessChannel =
+      MethodChannel('com.alkawlani.kawlani_player/brightness');
   static const _exoChannel =
       MethodChannel('com.alkawlani.kawlani_player/exo_player');
 
@@ -81,7 +82,8 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
 
   Future<void> _initBrightness() async {
     try {
-      _brightness = await ScreenBrightness().application;
+      final val = await _brightnessChannel.invokeMethod<double>('getBrightness');
+      if (val != null) _brightness = val;
     } catch (_) {}
   }
 
@@ -193,7 +195,6 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
     if (widget.isScreenLocked || _isHoldingSpeed) return;
     final screenSize = MediaQuery.of(context).size;
 
-    // حسم اتجاه السحب وقفله من أول حركة واضحة (6 بكسل)
     if (_dragAxis == _DragAxis.none) {
       final diff = details.globalPosition - _panStartGlobal;
       if (diff.distance < 6.0) return;
@@ -209,7 +210,9 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay> {
     if (_dragAxis == _DragAxis.verticalBrightness) {
       final delta = -details.delta.dy / (screenSize.height * 0.62);
       _brightness = (_brightness + delta).clamp(0.02, 1.0);
-      ScreenBrightness().setApplicationScreenBrightness(_brightness).catchError((_) {});
+      _brightnessChannel
+          .invokeMethod('setBrightness', _brightness)
+          .catchError((_) {});
       _showHud(
         '${(_brightness * 100).round()}%',
         Icons.brightness_6_rounded,

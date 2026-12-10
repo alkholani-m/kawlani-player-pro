@@ -30,6 +30,7 @@ class MainActivity : FlutterActivity() {
     private val shareChannelName = "com.alkawlani.kawlani_player/share"
     private val updaterChannelName = "com.alkawlani.kawlani_player/updater"
     private val volumeChannelName = "com.alkawlani.kawlani_player/system_volume"
+    private val brightnessChannelName = "com.alkawlani.kawlani_player/brightness"
     private val externalMediaChannelName = "com.alkawlani.kawlani_player/external_media"
     private val windowModeChannelName = "com.alkawlani.kawlani_player/window_mode"
     private val exoChannelName = "com.alkawlani.kawlani_player/exo_player"
@@ -258,6 +259,26 @@ class MainActivity : FlutterActivity() {
                     "setImmersive" -> {
                         val enabled = (call.arguments as? Boolean) ?: false
                         setNativeImmersive(enabled)
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, brightnessChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getBrightness" -> {
+                        val current = window.attributes.screenBrightness
+                        result.success(if (current < 0f) 0.5 else current.toDouble())
+                    }
+                    "setBrightness" -> {
+                        val level = (call.arguments as? Number)?.toFloat()?.coerceIn(0.02f, 1.0f) ?: 0.5f
+                        runOnUiThread {
+                            val params = window.attributes
+                            params.screenBrightness = level
+                            window.attributes = params
+                        }
                         result.success(true)
                     }
                     else -> result.notImplemented()
