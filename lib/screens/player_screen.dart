@@ -38,7 +38,8 @@ class PlayerQueueItem {
     if (asset != null) {
       if (provider != null) {
         filePath = await provider.resolveEntityPathFast(asset!);
-      } else {
+      }
+      if (filePath == null || filePath!.isEmpty) {
         final f = await asset!.file;
         filePath = f?.path;
       }
@@ -298,7 +299,7 @@ class _PlayerScreenState extends State<PlayerScreen>
               playing != _isPlaying) {
             setState(() {
               _positionMs = pos;
-              _durationMs = dur;
+              _durationMs = dur > 0 ? dur : _durationMs;
               _isPlaying = playing;
             });
           }
@@ -324,8 +325,14 @@ class _PlayerScreenState extends State<PlayerScreen>
       case 'onExoIndexChanged':
         break;
       case 'onExoCompleted':
+        _saveProgress(resetToStart: true);
         if (!_isLooping && _autoContinueNext && _hasNext) {
           await _playNextTrack();
+        } else if (mounted) {
+          setState(() {
+            _positionMs = 0;
+            _isPlaying = false;
+          });
         }
         break;
       case 'onExoError':
@@ -338,6 +345,14 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
+  int _getCleanResumeMs(String path, String mediaId) {
+    final saved =
+        _mediaProvider?.getSavedPositionMs(path, mediaId: mediaId) ?? 0;
+    if (saved <= 1500) return 0;
+    if (_durationMs > 0 && saved >= (_durationMs - 1500)) return 0;
+    return saved;
+  }
+
   Future<void> _initNativeExoPlaylist() async {
     if (_isDisposed) return;
     try {
@@ -345,11 +360,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         await _mediaProvider!.stopIndependentBackgroundAudio();
       }
 
-      final resumeMs = _mediaProvider?.getSavedPositionMs(
-            _activeResolvedPath,
-            mediaId: _currentId,
-          ) ??
-          0;
+      final resumeMs = _getCleanResumeMs(_activeResolvedPath, _currentId);
 
       await _exoChannel.invokeMethod('setPlaylistAndPlay', {
         'paths': [_activeResolvedPath],
@@ -404,6 +415,18 @@ class _PlayerScreenState extends State<PlayerScreen>
     _saveProgress();
     final nextItem = _queue[index];
 
+    String? resolved = await nextItem.resolvePath(_mediaProvider);
+    if ((resolved == null || resolved.isEmpty) && nextItem.asset != null) {
+      final f = await nextItem.asset!.file;
+      resolved = f?.path;
+      if (resolved != null && resolved.isNotEmpty) {
+        nextItem.filePath = resolved;
+      }
+    }
+
+    if (_isDisposed || myToken != _switchToken) return;
+    if (resolved == null || resolved.isEmpty) return;
+
     final prevPortrait = _videoHeight > _videoWidth && _videoWidth > 0;
     final nextPortrait = nextItem.initialHeight > nextItem.initialWidth &&
         nextItem.initialWidth > 0;
@@ -412,6 +435,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     setState(() {
       _currentIndex = index;
       _positionMs = 0;
+      _durationMs = 0;
       _isPlaying = true;
       _playerError = null;
       _abLoopStartMs = null;
@@ -421,17 +445,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
     });
 
-    final resolved = await nextItem.resolvePath(_mediaProvider);
-    if (_isDisposed || myToken != _switchToken) return;
-    if (resolved == null || resolved.isEmpty) return;
-
     _activeResolvedPath = resolved;
-    final resumeMs = _mediaProvider?.getSavedPositionMs(
-          resolved,
-          mediaId: nextItem.id,
-        ) ??
-        0;
+    final resumeMs = _getCleanResumeMs(resolved, nextItem.id);
 
+    await _exoChannel.invokeMethod('pause');
     await _exoChannel.invokeMethod('setPlaylistAndPlay', {
       'paths': [resolved],
       'startIndex': 0,
@@ -441,6 +458,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     await _exoChannel.invokeMethod('setSpeed', _playbackSpeed);
     await _exoChannel.invokeMethod('setRepeatOne', _isLooping);
+    await _exoChannel.invokeMethod('play');
 
     if (_surfaceTransitioning) {
       Future<void>.delayed(const Duration(milliseconds: 240), () {
@@ -473,25 +491,103 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
   }
 
-  /// تبديل الترميز (HW / HW+ / SW) في نفس موضع التشغيل
-  Future<void> _cycleDecoderMode() async {
-    final nextMode = switch (_decoderMode) {
-      'HW+' => 'HW',
-      'HW' => 'SW',
-      _ => 'HW+',
-    };
-    setState(() {
-      _decoderMode = nextMode;
-      _surfaceTransitioning = true;
-    });
-    _showHudBanner('Decoder: $nextMode');
-    await _exoChannel.invokeMethod('setDecoderMode', nextMode);
-    Future<void>.delayed(const Duration(milliseconds: 220), () {
-      if (mounted && !_isDisposed) {
-        setState(() => _surfaceTransitioning = false);
+  /// إظهار قائمة اختيار الترميز (HW / HW+ / SW) دون تغيير مباشر قبل الاختيار
+  void _showDecoderOptionsSheet() {
+    final accent = AppThemeController.activeTheme.value.primaryColor;
+    final options = <({String code, String title, String subtitle})>[
+      (
+        code: 'HW+',
+        title: 'HW+ (Hybrid Auto)',
+        subtitle: 'Hardware decoder with automatic fallback (Recommended)',
+      ),
+      (
+        code: 'HW',
+        title: 'HW (Hardware)',
+        subtitle: 'Pure hardware acceleration for low battery usage',
+      ),
+      (
+        code: 'SW',
+        title: 'SW (Software)',
+        subtitle: 'Software decoding for compatibility with rare codecs',
+      ),
+    ];
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: AppThemeController.activeTheme.value.surfaceColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Select Decoder Mode',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                ...options.map((opt) {
+                  final selected = _decoderMode == opt.code;
+                  return ListTile(
+                    leading: Icon(
+                      selected
+                          ? Icons.radio_button_checked_rounded
+                          : Icons.radio_button_unchecked_rounded,
+                      color: selected ? accent : Colors.white54,
+                    ),
+                    title: Text(
+                      opt.title,
+                      style: TextStyle(
+                        color: selected ? accent : Colors.white,
+                        fontWeight:
+                            selected ? FontWeight.bold : FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: Text(
+                      opt.subtitle,
+                      style:
+                          const TextStyle(color: Colors.white60, fontSize: 12),
+                    ),
+                    onTap: () async {
+                      Navigator.pop(ctx);
+                      if (_decoderMode == opt.code) return;
+                      setState(() {
+                        _decoderMode = opt.code;
+                        _surfaceTransitioning = true;
+                      });
+                      _showHudBanner('Decoder: ${opt.code}');
+                      await _exoChannel.invokeMethod('setDecoderMode', opt.code);
+                      Future<void>.delayed(
+                        const Duration(milliseconds: 220),
+                        () {
+                          if (mounted && !_isDisposed) {
+                            setState(() => _surfaceTransitioning = false);
+                          }
+                        },
+                      );
+                      _startHideTimer();
+                    },
+                  );
+                }),
+              ],
+            ),
+          ),
+        );
+      },
+    ).whenComplete(() {
+      if (!_isDisposed && !_isInPipMode) {
+        _windowChannel.invokeMethod('setImmersive', true);
       }
     });
-    _startHideTimer();
   }
 
   /// التحويل الفوري لواجهة الموسيقى عند الضغط على زر الصوت (سماعة الرأس)
@@ -503,8 +599,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     await _windowChannel.invokeMethod('setImmersive', false);
     await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
 
-    final thumb = _mediaProvider?.thumbnailCache[_currentId] ??
-        widget.initialThumbnail;
+    final thumb =
+        _mediaProvider?.thumbnailCache[_currentId] ?? widget.initialThumbnail;
 
     if (!mounted) return;
     await Navigator.pushReplacement(
@@ -867,18 +963,24 @@ class _PlayerScreenState extends State<PlayerScreen>
     } catch (_) {}
   }
 
-  void _saveProgress() {
+  void _saveProgress({bool resetToStart = false}) {
     if (_isDisposed) return;
     try {
       final provider = _mediaProvider;
       if (provider == null || _activeResolvedPath.isEmpty) return;
-      if (_durationMs > 0 && _positionMs > 0) {
+
+      final isNearEnd =
+          _durationMs > 0 && _positionMs >= (_durationMs - 1500);
+      final targetPositionMs =
+          (resetToStart || isNearEnd) ? 0 : _positionMs;
+
+      if (_durationMs > 0) {
         provider.saveWatchProgress(
           RecentVideoItem(
             id: _currentId,
             title: _currentTitle,
             path: _activeResolvedPath,
-            positionMs: _positionMs,
+            positionMs: targetPositionMs,
             durationMs: _durationMs,
             width: _videoWidth,
             height: _videoHeight,
@@ -1544,10 +1646,10 @@ class _PlayerScreenState extends State<PlayerScreen>
                           iconSize: 20,
                         ),
                         const SizedBox(width: 4),
-                        // زر اختيار الترميز (HW / HW+ / SW)
+                        // فتح قائمة خيارات الترميز (HW / HW+ / SW)
                         _snakeButton(
                           centerText: _decoderMode,
-                          onTap: _cycleDecoderMode,
+                          onTap: _showDecoderOptionsSheet,
                           accent: accent,
                           highlighted: _decoderMode != 'HW+',
                           size: 40,
