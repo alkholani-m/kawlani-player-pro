@@ -6,7 +6,13 @@ import '../core/theme/app_theme.dart';
 import 'kawlani_snake_widgets.dart';
 import 'snake/snake_palette.dart';
 
-enum _DragAxis { none, verticalBrightness, verticalVolume, horizontalSeek }
+enum _DragAxis {
+  none,
+  verticalBrightness,
+  verticalVolume,
+  verticalSwitchTrack,
+  horizontalSeek,
+}
 
 class _HudState {
   final String text;
@@ -37,6 +43,10 @@ class KawlaniGestureOverlay extends StatefulWidget {
   final VoidCallback onTogglePlayPause;
   final ValueChanged<double>? onVolumeBoostChanged;
   final ValueChanged<double?>? onHoldSpeedChanged;
+  final VoidCallback? onPlayNext;
+  final VoidCallback? onPlayPrevious;
+  final String? nextTitle;
+  final String? previousTitle;
 
   const KawlaniGestureOverlay({
     super.key,
@@ -54,6 +64,10 @@ class KawlaniGestureOverlay extends StatefulWidget {
     required this.onTogglePlayPause,
     this.onVolumeBoostChanged,
     this.onHoldSpeedChanged,
+    this.onPlayNext,
+    this.onPlayPrevious,
+    this.nextTitle,
+    this.previousTitle,
   });
 
   @override
@@ -70,13 +84,16 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
       MethodChannel('com.alkawlani.kawlani_player/exo_player');
 
   static const List<double> _holdSpeedLevels = [2.0, 2.2, 2.5, 3.0];
+  static const double _trackSwitchThreshold = 75.0;
 
   late final AnimationController _hopSnakeCtrl;
   final ValueNotifier<_HudState?> _hudNotifier = ValueNotifier<_HudState?>(null);
   final ValueNotifier<int?> _holdSpeedIdxNotifier = ValueNotifier<int?>(null);
   final ValueNotifier<int> _accumulatedForwardSec = ValueNotifier<int>(0);
+  final ValueNotifier<int> _accumulatedBackwardSec = ValueNotifier<int>(0);
   Timer? _hudTimer;
   Timer? _forwardBurstTimer;
+  Timer? _backwardBurstTimer;
 
   double _brightness = 0.5;
   late double _volumeBoost;
@@ -84,13 +101,14 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
   Offset _panStartGlobal = Offset.zero;
   Duration _seekPreview = Duration.zero;
   double _accumulatedDx = 0.0;
+  double _accumulatedDy = 0.0;
   double _holdStartX = 0.0;
   DateTime _lastNativeDispatch = DateTime.fromMillisecondsSinceEpoch(0);
 
-  // تتبع رسم علامة الصح (✓) بإصبع واحد
-  Offset? _checkStart;
-  Offset? _checkValley;
-  bool _checkWentDown = false;
+  // تتبع النقر الثلاثي السريع (Triple-Tap)
+  int _tapCount = 0;
+  DateTime _lastTapTime = DateTime.fromMillisecondsSinceEpoch(0);
+  Offset _lastTapPos = Offset.zero;
 
   @override
   void initState() {
@@ -143,10 +161,12 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
   void dispose() {
     _hudTimer?.cancel();
     _forwardBurstTimer?.cancel();
+    _backwardBurstTimer?.cancel();
     _hopSnakeCtrl.dispose();
     _hudNotifier.dispose();
     _holdSpeedIdxNotifier.dispose();
     _accumulatedForwardSec.dispose();
+    _accumulatedBackwardSec.dispose();
     super.dispose();
   }
 
@@ -158,12 +178,15 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
   }
 
   void _triggerForwardJumpStep() {
+    _backwardBurstTimer?.cancel();
+    _accumulatedBackwardSec.value = 0;
+
     final nextSec = _accumulatedForwardSec.value + 10;
     _accumulatedForwardSec.value = nextSec;
 
     final currentPos = Duration(milliseconds: widget.currentPositionMs);
     final totalDur = Duration(milliseconds: widget.totalDurationMs);
-    final target = currentPos + Duration(seconds: nextSec);
+    final target = currentPos + const Duration(seconds: 10);
     final clamped =
         (totalDur > Duration.zero && target > totalDur) ? totalDur : target;
 
@@ -177,23 +200,64 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
     });
   }
 
+  void _triggerBackwardJumpStep() {
+    _forwardBurstTimer?.cancel();
+    _accumulatedForwardSec.value = 0;
+
+    final nextSec = _accumulatedBackwardSec.value + 10;
+    _accumulatedBackwardSec.value = nextSec;
+
+    final currentPos = Duration(milliseconds: widget.currentPositionMs);
+    final target = currentPos - const Duration(seconds: 10);
+    final clamped = target < Duration.zero ? Duration.zero : target;
+
+    widget.onSeekToMs?.call(clamped.inMilliseconds);
+
+    _backwardBurstTimer?.cancel();
+    _backwardBurstTimer = Timer(const Duration(milliseconds: 950), () {
+      if (mounted) {
+        _accumulatedBackwardSec.value = 0;
+      }
+    });
+  }
+
+  void _onTapDown(TapDownDetails details) {
+    final now = DateTime.now();
+    final elapsedMs = now.difference(_lastTapTime).inMilliseconds;
+    final distance = (details.globalPosition - _lastTapPos).distance;
+
+    if (elapsedMs <= 420 && distance <= 75.0) {
+      _tapCount++;
+    } else {
+      _tapCount = 1;
+    }
+
+    _lastTapTime = now;
+    _lastTapPos = details.globalPosition;
+
+    if (_tapCount >= 3) {
+      _tapCount = 0;
+      _forwardBurstTimer?.cancel();
+      _backwardBurstTimer?.cancel();
+      _accumulatedForwardSec.value = 0;
+      _accumulatedBackwardSec.value = 0;
+      _hudNotifier.value = null;
+      widget.onToggleCamouflageVeil?.call();
+    }
+  }
+
   void _handleDoubleTap(TapDownDetails details) {
-    if (widget.isScreenLocked || widget.isCamouflageVeil) {
-      if (!widget.isCamouflageVeil) widget.onToggleControls();
+    if (widget.isCamouflageVeil) return;
+    if (widget.isScreenLocked) {
+      widget.onToggleControls();
       return;
     }
     final width = MediaQuery.of(context).size.width;
     final x = details.globalPosition.dx;
 
-    final currentPos = Duration(milliseconds: widget.currentPositionMs);
-    final totalDur = Duration(milliseconds: widget.totalDurationMs);
-
-    if (x < width * 0.32) {
-      final target = currentPos - const Duration(seconds: 10);
-      final clamped = target < Duration.zero ? Duration.zero : target;
-      widget.onSeekToMs?.call(clamped.inMilliseconds);
-      _showHud('-10s', Icons.replay_10_rounded);
-    } else if (x > width * 0.68) {
+    if (x < width * 0.30) {
+      _triggerBackwardJumpStep();
+    } else if (x > width * 0.70) {
       _triggerForwardJumpStep();
     } else {
       widget.onTogglePlayPause();
@@ -230,39 +294,7 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
     }
   }
 
-  /// كشف إيماءة علامة الصح (✓): نزول لأسفل ثم صعود للأعلى نحو اليمين
-  bool _checkCheckmarkGesture(Offset currentPos) {
-    _checkStart ??= currentPos;
-    final dxFromStart = currentPos.dx - _checkStart!.dx;
-    final dyFromStart = currentPos.dy - _checkStart!.dy;
-
-    if (!_checkWentDown) {
-      if (dyFromStart > 34 && dxFromStart > -15) {
-        _checkWentDown = true;
-        _checkValley = currentPos;
-      }
-      return false;
-    }
-
-    if (_checkValley != null && currentPos.dy > _checkValley!.dy) {
-      _checkValley = currentPos;
-    }
-
-    if (_checkValley != null) {
-      final riseUp = _checkValley!.dy - currentPos.dy;
-      final rightAfterValley = currentPos.dx - _checkValley!.dx;
-      if (riseUp > 32 && rightAfterValley > 28) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   void _onPanStart(DragStartDetails details) {
-    _checkStart = details.globalPosition;
-    _checkValley = null;
-    _checkWentDown = false;
-
     if (widget.isScreenLocked ||
         widget.isCamouflageVeil ||
         _holdSpeedIdxNotifier.value != null) {
@@ -271,19 +303,11 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
     _dragAxis = _DragAxis.none;
     _panStartGlobal = details.globalPosition;
     _accumulatedDx = 0.0;
+    _accumulatedDy = 0.0;
     _seekPreview = Duration(milliseconds: widget.currentPositionMs);
   }
 
   void _onPanUpdate(DragUpdateDetails details) {
-    if (_checkCheckmarkGesture(details.globalPosition)) {
-      _checkStart = null;
-      _checkValley = null;
-      _checkWentDown = false;
-      _dragAxis = _DragAxis.none;
-      widget.onToggleCamouflageVeil?.call();
-      return;
-    }
-
     if (widget.isScreenLocked ||
         widget.isCamouflageVeil ||
         _holdSpeedIdxNotifier.value != null) {
@@ -293,11 +317,16 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
 
     if (_dragAxis == _DragAxis.none) {
       final diff = details.globalPosition - _panStartGlobal;
-      if (diff.distance < 5.0) return;
+      if (diff.distance < 6.0) return;
       if (diff.dy.abs() >= diff.dx.abs()) {
-        _dragAxis = _panStartGlobal.dx < screenSize.width * 0.5
-            ? _DragAxis.verticalBrightness
-            : _DragAxis.verticalVolume;
+        final startRatioX = _panStartGlobal.dx / screenSize.width;
+        if (startRatioX < 0.30) {
+          _dragAxis = _DragAxis.verticalBrightness;
+        } else if (startRatioX > 0.70) {
+          _dragAxis = _DragAxis.verticalVolume;
+        } else {
+          _dragAxis = _DragAxis.verticalSwitchTrack;
+        }
       } else {
         _dragAxis = _DragAxis.horizontalSeek;
       }
@@ -353,6 +382,35 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
         }
         widget.onVolumeBoostChanged?.call(_volumeBoost);
       }
+    } else if (_dragAxis == _DragAxis.verticalSwitchTrack) {
+      _accumulatedDy += details.delta.dy;
+      final isSwipingUp = _accumulatedDy < 0;
+      final reached = _accumulatedDy.abs() >= _trackSwitchThreshold;
+
+      if (isSwipingUp) {
+        final hasNext = widget.onPlayNext != null;
+        final nextName = (widget.nextTitle != null && widget.nextTitle!.isNotEmpty)
+            ? widget.nextTitle!
+            : 'Next Video';
+        _showHud(
+          !hasNext
+              ? 'No Next Video'
+              : (reached ? 'Release: $nextName' : 'Swipe Up: Next'),
+          Icons.skip_next_rounded,
+        );
+      } else {
+        final hasPrev = widget.onPlayPrevious != null;
+        final prevName =
+            (widget.previousTitle != null && widget.previousTitle!.isNotEmpty)
+                ? widget.previousTitle!
+                : 'Previous Video';
+        _showHud(
+          !hasPrev
+              ? 'No Previous Video'
+              : (reached ? 'Release: $prevName' : 'Swipe Down: Previous'),
+          Icons.skip_previous_rounded,
+        );
+      }
     } else if (_dragAxis == _DragAxis.horizontalSeek) {
       final dur = Duration(milliseconds: widget.totalDurationMs);
       if (dur <= Duration.zero) return;
@@ -377,10 +435,6 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
   }
 
   void _onPanEnd(DragEndDetails _) {
-    _checkStart = null;
-    _checkValley = null;
-    _checkWentDown = false;
-
     if (_dragAxis == _DragAxis.verticalBrightness) {
       _brightnessChannel
           .invokeMethod('setBrightness', _brightness)
@@ -400,6 +454,15 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
             .catchError((_) {});
       }
       widget.onVolumeBoostChanged?.call(_volumeBoost);
+    } else if (_dragAxis == _DragAxis.verticalSwitchTrack &&
+        !widget.isScreenLocked &&
+        _accumulatedDy.abs() >= _trackSwitchThreshold) {
+      _hudNotifier.value = null;
+      if (_accumulatedDy < 0) {
+        widget.onPlayNext?.call();
+      } else {
+        widget.onPlayPrevious?.call();
+      }
     } else if (_dragAxis == _DragAxis.horizontalSeek &&
         !widget.isScreenLocked &&
         _accumulatedDx.abs() > 8) {
@@ -407,18 +470,24 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
     }
     _dragAxis = _DragAxis.none;
     _accumulatedDx = 0.0;
+    _accumulatedDy = 0.0;
   }
 
-  Widget _buildHoppingForwardSnake(int seconds, Color accent) {
+  Widget _buildHoppingJumpSnake({
+    required int seconds,
+    required Color accent,
+    required bool isBackward,
+  }) {
+    final directionSign = isBackward ? -1.0 : 1.0;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: _triggerForwardJumpStep,
+      onTap: isBackward ? _triggerBackwardJumpStep : _triggerForwardJumpStep,
       child: AnimatedBuilder(
         animation: _hopSnakeCtrl,
         builder: (context, _) {
           final hop = math.sin(_hopSnakeCtrl.value * math.pi);
           return Transform.translate(
-            offset: Offset(hop * 14, -hop * 12),
+            offset: Offset(directionSign * hop * 14, -hop * 12),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: BoxDecoration(
@@ -434,27 +503,51 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
-                children: [
-                  SizedBox(
-                    width: 68,
-                    height: 28,
-                    child: CustomPaint(
-                      painter: _HoppingForwardSnakePainter(
-                        phase: _hopSnakeCtrl.value * 2 * math.pi,
-                        accent: accent,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    '+${seconds}s',
-                    style: TextStyle(
-                      color: accent,
-                      fontWeight: FontWeight.w900,
-                      fontSize: 16,
-                    ),
-                  ),
-                ],
+                children: isBackward
+                    ? [
+                        Text(
+                          '-${seconds}s',
+                          style: TextStyle(
+                            color: accent,
+                            fontWeight: FontWeight.w900,
+                            fontSize: 16,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        SizedBox(
+                          width: 68,
+                          height: 28,
+                          child: CustomPaint(
+                            painter: _HoppingJumpSnakePainter(
+                              phase: _hopSnakeCtrl.value * 2 * math.pi,
+                              accent: accent,
+                              isBackward: true,
+                            ),
+                          ),
+                        ),
+                      ]
+                    : [
+                        SizedBox(
+                          width: 68,
+                          height: 28,
+                          child: CustomPaint(
+                            painter: _HoppingJumpSnakePainter(
+                              phase: _hopSnakeCtrl.value * 2 * math.pi,
+                              accent: accent,
+                              isBackward: false,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          '+${seconds}s',
+                          style: TextStyle(
+                            color: accent,
+                            fontWeight: FontWeight.w900,
+                            fontSize: 16,
+                          ),
+                        ),
+                      ],
               ),
             ),
           );
@@ -540,6 +633,7 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
+      onTapDown: _onTapDown,
       onTap: widget.isCamouflageVeil ? null : widget.onToggleControls,
       onDoubleTapDown: _handleDoubleTap,
       onDoubleTap: () {},
@@ -551,11 +645,9 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
       onPanUpdate: _onPanUpdate,
       onPanEnd: _onPanEnd,
       onPanCancel: () {
-        _checkStart = null;
-        _checkValley = null;
-        _checkWentDown = false;
         _dragAxis = _DragAxis.none;
         _accumulatedDx = 0.0;
+        _accumulatedDy = 0.0;
       },
       child: Stack(
         children: [
@@ -617,6 +709,24 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
             },
           ),
           ValueListenableBuilder<int>(
+            valueListenable: _accumulatedBackwardSec,
+            builder: (context, sec, _) {
+              if (sec <= 0) return const SizedBox.shrink();
+              return Positioned(
+                left: 28,
+                top: 0,
+                bottom: 0,
+                child: Center(
+                  child: _buildHoppingJumpSnake(
+                    seconds: sec,
+                    accent: accent,
+                    isBackward: true,
+                  ),
+                ),
+              );
+            },
+          ),
+          ValueListenableBuilder<int>(
             valueListenable: _accumulatedForwardSec,
             builder: (context, sec, _) {
               if (sec <= 0) return const SizedBox.shrink();
@@ -625,7 +735,11 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
                 top: 0,
                 bottom: 0,
                 child: Center(
-                  child: _buildHoppingForwardSnake(sec, accent),
+                  child: _buildHoppingJumpSnake(
+                    seconds: sec,
+                    accent: accent,
+                    isBackward: false,
+                  ),
                 ),
               );
             },
@@ -643,6 +757,7 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
                         isBoost: hud.isBoost,
                       )
                     : Container(
+                        constraints: const BoxConstraints(maxWidth: 280),
                         padding: const EdgeInsets.symmetric(
                             horizontal: 18, vertical: 12),
                         decoration: BoxDecoration(
@@ -656,12 +771,16 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
                           children: [
                             Icon(hud.icon, color: accent, size: 24),
                             const SizedBox(width: 8),
-                            Text(
-                              hud.text,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 15,
+                            Flexible(
+                              child: Text(
+                                hud.text,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 14.5,
+                                ),
                               ),
                             ),
                           ],
@@ -670,7 +789,8 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
               );
             },
           ),
-          if (widget.isBlackoutVeil) Positioned.fill(child: _buildBlackoutVeil(accent)),
+          if (widget.isBlackoutVeil)
+            Positioned.fill(child: _buildBlackoutVeil(accent)),
           if (widget.isCamouflageVeil)
             Positioned.fill(child: _buildCamouflageSystemUpdateVeil()),
         ],
@@ -679,13 +799,15 @@ class _KawlaniGestureOverlayState extends State<KawlaniGestureOverlay>
   }
 }
 
-class _HoppingForwardSnakePainter extends CustomPainter {
+class _HoppingJumpSnakePainter extends CustomPainter {
   final double phase;
   final Color accent;
+  final bool isBackward;
 
-  _HoppingForwardSnakePainter({
+  _HoppingJumpSnakePainter({
     required this.phase,
     required this.accent,
+    this.isBackward = false,
   });
 
   @override
@@ -697,7 +819,9 @@ class _HoppingForwardSnakePainter extends CustomPainter {
 
     for (int i = 0; i <= count; i++) {
       final t = i / count;
-      final x = 6.0 + (size.width - 18.0) * t;
+      final x = isBackward
+          ? (size.width - 6.0) - (size.width - 18.0) * t
+          : 6.0 + (size.width - 18.0) * t;
       final arch = -math.sin(t * math.pi) * (4.0 + 4.5 * math.sin(phase));
       final wave = math.sin(t * 9.0 - phase * 2.0) * 2.2;
       pts.add(Offset(x, cy + arch + wave));
@@ -711,7 +835,9 @@ class _HoppingForwardSnakePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _HoppingForwardSnakePainter oldDelegate) {
-    return oldDelegate.phase != phase || oldDelegate.accent != accent;
+  bool shouldRepaint(covariant _HoppingJumpSnakePainter oldDelegate) {
+    return oldDelegate.phase != phase ||
+        oldDelegate.accent != accent ||
+        oldDelegate.isBackward != isBackward;
   }
 }

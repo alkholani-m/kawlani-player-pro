@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import '../../widgets/default_media_cover.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
@@ -1276,12 +1277,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               )
             else
-              Center(
-                child: Icon(
-                  Icons.play_circle_fill_rounded,
-                  color: accent,
-                  size: 32,
-                ),
+              const KawlaniDefaultMediaCover(
+                isAudio: false,
+                iconSize: 28,
               ),
             if (isNew)
               Positioned(
@@ -2085,17 +2083,21 @@ class _HomeScreenState extends State<HomeScreen> {
                   children: [
                     ClipRRect(
                       borderRadius: BorderRadius.circular(12),
-                      child: Container(
+                      child: SizedBox(
                         width: 48,
                         height: 48,
-                        color: accent.withValues(alpha: 0.14),
                         child: artBytes != null
                             ? Image.memory(
                                 artBytes,
                                 fit: BoxFit.cover,
                                 gaplessPlayback: true,
                               )
-                            : Icon(Icons.music_note_rounded, color: accent),
+                            : const KawlaniDefaultMediaCover(
+                                isAudio: true,
+                                iconSize: 22,
+                                borderRadius:
+                                    BorderRadius.all(Radius.circular(12)),
+                              ),
                       ),
                     ),
                     const SizedBox(width: 13),

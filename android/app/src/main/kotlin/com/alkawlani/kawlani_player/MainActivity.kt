@@ -342,6 +342,11 @@ class MainActivity : FlutterActivity() {
                         KawlaniExoEngine.setVolumeBoost(percent)
                         result.success(true)
                     }
+                    "setEqPreset" -> {
+                        val preset = (call.arguments as? String) ?: "normal"
+                        KawlaniExoEngine.applyEqPreset(preset)
+                        result.success(true)
+                    }
                     "setFitMode" -> {
                         val mode = (call.arguments as? String) ?: "contain"
                         KawlaniVideoPlatformView.activeView?.setFitMode(mode)

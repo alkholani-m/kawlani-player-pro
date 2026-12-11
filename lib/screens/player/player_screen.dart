@@ -392,6 +392,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       _currentIndex = index;
       _positionMs = 0;
       _durationMs = 0;
+      if (nextItem.initialWidth > 0 && nextItem.initialHeight > 0) {
+        _videoWidth = nextItem.initialWidth;
+        _videoHeight = nextItem.initialHeight;
+      }
       _isPlaying = true;
       _playerError = null;
       _abLoopStartMs = null;
@@ -1068,6 +1072,16 @@ class _PlayerScreenState extends State<PlayerScreen>
                     currentVolumePercent: _volumeBoostPercent,
                     onToggleControls: _toggleControls,
                     onTogglePlayPause: _togglePlayPauseInstant,
+                    onPlayNext: _hasNext ? _playNextTrack : null,
+                    onPlayPrevious: _hasPrevious ? _playPreviousTrack : null,
+                    nextTitle: _hasNext
+                        ? _queue[(_currentIndex + 1) % _queue.length].title
+                        : null,
+                    previousTitle: _hasPrevious
+                        ? _queue[(_currentIndex - 1 + _queue.length) %
+                                _queue.length]
+                            .title
+                        : null,
                     onHoldSpeedChanged: (holdSpeed) {
                       if (_isDisposed) return;
                       final targetSpeed = holdSpeed ?? _playbackSpeed;

@@ -137,15 +137,16 @@ class KawlaniMediaService : Service() {
                     val newPath = intent.getStringExtra("path")
                     if (!newPath.isNullOrEmpty() && (newPath != currentPath || currentThumb == null)) {
                         currentPath = newPath
-                        currentThumb = null
-                        dominantColor = defaultAccentColor
+                        // نُبقي الصورة واللون السائد السابقين مؤقتاً حتى لا يومض الإشعار بالأخضر أثناء الانتقال
                         bgExecutor.execute {
                             val bmp = extractVideoThumbnail(newPath)
-                            val color = bmp?.let { extractDominantColor(it) } ?: defaultAccentColor
+                            val color = bmp?.let { extractDominantColor(it) } ?: dominantColor
                             mainHandler.post {
                                 if (currentPath == newPath) {
-                                    currentThumb = bmp
-                                    dominantColor = color
+                                    if (bmp != null) {
+                                        currentThumb = bmp
+                                        dominantColor = color
+                                    }
                                     postForegroundNotification()
                                 }
                             }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/media_models.dart';
 import '../../providers/media_provider.dart';
+import '../../widgets/default_media_cover.dart';
 import '../audio/audio_player_screen.dart';
 
 class BottomMiniAudioBar extends StatelessWidget {
@@ -77,13 +78,16 @@ class BottomMiniAudioBar extends StatelessWidget {
           children: [
             ClipRRect(
               borderRadius: BorderRadius.circular(8),
-              child: Container(
+              child: SizedBox(
                 width: 44,
                 height: 44,
-                color: accent.withValues(alpha: 0.16),
                 child: thumbBytes != null
                     ? Image.memory(thumbBytes, fit: BoxFit.cover)
-                    : Icon(Icons.headphones_rounded, color: accent, size: 22),
+                    : const KawlaniDefaultMediaCover(
+                        isAudio: true,
+                        iconSize: 20,
+                        borderRadius: BorderRadius.all(Radius.circular(8)),
+                      ),
               ),
             ),
             const SizedBox(width: 10),

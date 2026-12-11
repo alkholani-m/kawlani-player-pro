@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -6,6 +8,12 @@ import '../../core/theme/app_theme.dart';
 import '../../models/media_models.dart';
 import '../../providers/media_provider.dart';
 import '../../widgets/kawlani_snake_widgets.dart';
+
+class _LrcLine {
+  final int timeMs;
+  final String text;
+  const _LrcLine(this.timeMs, this.text);
+}
 
 class AudioPlayerScreen extends StatefulWidget {
   final String filePath;
@@ -52,6 +60,12 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
   bool _autoContinueNext = true;
   bool _backgroundAudioActive = true;
   double _playbackSpeed = 1.0;
+  String _eqPreset = 'normal';
+
+  List<_LrcLine> _lyrics = [];
+  bool _showLyricsOverlay = true;
+  final ScrollController _lyricsScrollCtrl = ScrollController();
+  int _lastActiveLyricIdx = -1;
 
   double _volumeBoostPercent = 100.0;
   double _preMuteVolume = 100.0;
@@ -127,6 +141,177 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _openCurrentAudio(overrideResumeMs: widget.initialPositionMs);
     });
+  }
+
+  Future<void> _loadMatchingLrcFile(String audioPath) async {
+    _lyrics = [];
+    _lastActiveLyricIdx = -1;
+    if (audioPath.isEmpty || audioPath.startsWith('content://')) return;
+
+    try {
+      final dotIdx = audioPath.lastIndexOf('.');
+      if (dotIdx <= 0) return;
+      final lrcPath = '${audioPath.substring(0, dotIdx)}.lrc';
+      final lrcFile = File(lrcPath);
+      if (!await lrcFile.exists()) {
+        if (mounted && !_isDisposed) setState(() {});
+        return;
+      }
+
+      String rawText;
+      try {
+        rawText = await lrcFile.readAsString(encoding: utf8);
+      } catch (_) {
+        rawText = await lrcFile.readAsString(encoding: latin1);
+      }
+
+      final parsed = <_LrcLine>[];
+      final tagRegex = RegExp(r'\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]');
+
+      for (final rawLine in const LineSplitter().convert(rawText)) {
+        final matches = tagRegex.allMatches(rawLine).toList();
+        if (matches.isEmpty) continue;
+        final lyricText = rawLine.replaceAll(tagRegex, '').trim();
+        if (lyricText.isEmpty) continue;
+
+        for (final m in matches) {
+          final min = int.tryParse(m.group(1) ?? '0') ?? 0;
+          final sec = int.tryParse(m.group(2) ?? '0') ?? 0;
+          final fracStr = m.group(3) ?? '0';
+          final ms = fracStr.length == 3
+              ? (int.tryParse(fracStr) ?? 0)
+              : ((int.tryParse(fracStr) ?? 0) * 10);
+          final totalMs = (min * 60 + sec) * 1000 + ms;
+          parsed.add(_LrcLine(totalMs, lyricText));
+        }
+      }
+
+      parsed.sort((a, b) => a.timeMs.compareTo(b.timeMs));
+      if (mounted && !_isDisposed) {
+        setState(() {
+          _lyrics = parsed;
+          _showLyricsOverlay = parsed.isNotEmpty;
+        });
+      }
+    } catch (_) {}
+  }
+
+  int _activeLyricIndex() {
+    if (_lyrics.isEmpty) return -1;
+    int idx = -1;
+    for (int i = 0; i < _lyrics.length; i++) {
+      if (_positionMs >= _lyrics[i].timeMs) {
+        idx = i;
+      } else {
+        break;
+      }
+    }
+    return idx;
+  }
+
+  void _scrollLyricsToIndex(int idx) {
+    if (idx < 0 || idx == _lastActiveLyricIdx || !_lyricsScrollCtrl.hasClients) {
+      return;
+    }
+    _lastActiveLyricIdx = idx;
+    final targetOffset = (idx * 34.0 - 44.0)
+        .clamp(0.0, _lyricsScrollCtrl.position.maxScrollExtent);
+    _lyricsScrollCtrl.animateTo(
+      targetOffset,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOut,
+    );
+  }
+
+  void _showEqualizerSheet(Color accent) {
+    final surface = AppThemeController.effectiveSurface;
+    final textColor = AppThemeController.effectiveText;
+    final subTextColor = AppThemeController.effectiveSubText;
+
+    final presets = <({String id, String title, String desc, IconData icon})>[
+      (
+        id: 'normal',
+        title: 'Normal (عادي)',
+        desc: 'توازن طبيعي للصوت الأصلي',
+        icon: Icons.graphic_eq_rounded,
+      ),
+      (
+        id: 'bass',
+        title: 'Bass Boost (تضخيم الجهير)',
+        desc: 'تعزيز الترددات العميقة والإيقاع',
+        icon: Icons.speaker_rounded,
+      ),
+      (
+        id: 'voice',
+        title: 'Clear Voice (صوت بشري واضح)',
+        desc: 'إبراز الكلمات والبودكاست والقرآن الكريم',
+        icon: Icons.record_voice_over_rounded,
+      ),
+      (
+        id: 'cinema',
+        title: 'Cinema (سينمائي محيطي)',
+        desc: 'عمق صوتي عريض مع وضوح التفاصيل',
+        icon: Icons.surround_sound_rounded,
+      ),
+    ];
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Equalizer Presets',
+                  style: TextStyle(
+                    color: textColor,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                ...presets.map((p) {
+                  final selected = _eqPreset == p.id;
+                  return ListTile(
+                    leading: Icon(
+                      p.icon,
+                      color: selected ? accent : subTextColor,
+                    ),
+                    title: Text(
+                      p.title,
+                      style: TextStyle(
+                        color: selected ? accent : textColor,
+                        fontWeight:
+                            selected ? FontWeight.bold : FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: Text(
+                      p.desc,
+                      style: TextStyle(color: subTextColor, fontSize: 12),
+                    ),
+                    trailing: selected
+                        ? Icon(Icons.check_circle_rounded, color: accent)
+                        : null,
+                    onTap: () async {
+                      setState(() => _eqPreset = p.id);
+                      await _exoChannel.invokeMethod('setEqPreset', p.id);
+                      if (ctx.mounted) Navigator.pop(ctx);
+                    },
+                  );
+                }),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Future<void> _syncInitialSystemVolume() async {
@@ -228,6 +413,9 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
               _durationMs = dur > 0 ? dur : _durationMs;
               _isPlaying = playing;
             });
+            if (_lyrics.isNotEmpty && _showLyricsOverlay) {
+              _scrollLyricsToIndex(_activeLyricIndex());
+            }
           }
           if (playingChanged) {
             _syncNotification(isPlaying: playing);
@@ -321,6 +509,10 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
     if (path == null || path.isEmpty || _isDisposed) return;
     _activePath = path;
 
+    // تحميل ملف الكلمات المتزامنة (.lrc) إن وجد
+    // ignore: unawaited_futures
+    _loadMatchingLrcFile(path);
+
     _activeThumbnail = _mediaProvider?.thumbnailCache[item.id] ??
         (item.id == widget.mediaId ? widget.initialThumbnail : null);
     if (_activeThumbnail == null && _mediaProvider != null) {
@@ -351,6 +543,7 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
     });
     await _exoChannel.invokeMethod('setSpeed', _playbackSpeed);
     await _exoChannel.invokeMethod('setRepeatOne', _isLooping);
+    await _exoChannel.invokeMethod('setEqPreset', _eqPreset);
     await _exoChannel.invokeMethod(
         'setVolumeBoost', _isMuted ? 0.0 : _volumeBoostPercent);
     await _exoChannel.invokeMethod('play');
@@ -433,6 +626,7 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
   void dispose() {
     _isDisposed = true;
     _saveTimer?.cancel();
+    _lyricsScrollCtrl.dispose();
     _volumeChannel.setMethodCallHandler(null);
     if (_mediaProvider?.bgAudioActive == true) {
       _mediaProvider!.attachBgNotificationHandler();
@@ -467,6 +661,7 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
     final ratio = _durationMs > 0
         ? (_positionMs / _durationMs).clamp(0.0, 1.0)
         : 0.0;
+    final activeLyricIdx = _activeLyricIndex();
 
     return Directionality(
       textDirection: TextDirection.ltr,
@@ -484,6 +679,24 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
             ),
             title: const Text('Now Playing'),
             actions: [
+              if (_lyrics.isNotEmpty)
+                IconButton(
+                  tooltip: 'Lyrics (.lrc)',
+                  icon: Icon(
+                    Icons.lyrics_rounded,
+                    color: _showLyricsOverlay ? accent : subTextColor,
+                  ),
+                  onPressed: () => setState(
+                      () => _showLyricsOverlay = !_showLyricsOverlay),
+                ),
+              IconButton(
+                tooltip: 'Equalizer',
+                icon: Icon(
+                  Icons.tune_rounded,
+                  color: _eqPreset != 'normal' ? accent : subTextColor,
+                ),
+                onPressed: () => _showEqualizerSheet(accent),
+              ),
               TextButton(
                 onPressed: _cycleSpeed,
                 child: Text(
@@ -521,6 +734,21 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
                       ),
                     ],
                   ),
+                )
+              else
+                Positioned.fill(
+                  child: Container(
+                    decoration: BoxDecoration(
+                      gradient: RadialGradient(
+                        center: const Alignment(0, -0.25),
+                        radius: 1.1,
+                        colors: [
+                          accent.withValues(alpha: 0.18),
+                          bg,
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
               SafeArea(
                 child: Padding(
@@ -555,11 +783,62 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
                                 child: KawlaniSnakeAudioDisc(
                                   isPlaying: _isPlaying,
                                   title: _currentTitle,
+                                  thumbnailBytes: _activeThumbnail,
                                   volumePercent: _volumeBoostPercent,
                                   isMuted: _isMuted,
                                 ),
                               ),
                             ),
+                            if (_lyrics.isNotEmpty && _showLyricsOverlay)
+                              Positioned.fill(
+                                right: 34,
+                                child: Container(
+                                  margin: const EdgeInsets.symmetric(
+                                      horizontal: 16, vertical: 12),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 14, vertical: 10),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.68),
+                                    borderRadius: BorderRadius.circular(22),
+                                    border: Border.all(
+                                      color: accent.withValues(alpha: 0.35),
+                                    ),
+                                  ),
+                                  child: ListView.builder(
+                                    controller: _lyricsScrollCtrl,
+                                    itemCount: _lyrics.length,
+                                    itemBuilder: (_, idx) {
+                                      final line = _lyrics[idx];
+                                      final isActive = idx == activeLyricIdx;
+                                      return InkWell(
+                                        onTap: () {
+                                          setState(
+                                              () => _positionMs = line.timeMs);
+                                          _exoChannel.invokeMethod(
+                                              'seekTo', line.timeMs);
+                                        },
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                              vertical: 6),
+                                          child: Text(
+                                            line.text,
+                                            textAlign: TextAlign.center,
+                                            style: TextStyle(
+                                              color: isActive
+                                                  ? accent
+                                                  : Colors.white70,
+                                              fontSize: isActive ? 15.5 : 13,
+                                              fontWeight: isActive
+                                                  ? FontWeight.w900
+                                                  : FontWeight.normal,
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ),
                             Positioned(
                               right: 0,
                               child: KawlaniInteractiveVolumeTube(
@@ -572,25 +851,34 @@ class _AudioPlayerScreenState extends State<AudioPlayerScreen> {
                           ],
                         ),
                       ),
+                      // حاوية بارتفاع ثابت تماماً لمنع أي اهتزاز عند تغير طول اسم الأغنية
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 8),
                         child: Column(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text(
-                              _currentTitle,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: textColor,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 18,
-                                shadows: const [
-                                  Shadow(color: Colors.black87, blurRadius: 8),
-                                ],
+                            SizedBox(
+                              height: 54,
+                              child: Center(
+                                child: Text(
+                                  _currentTitle,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: textColor,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 17.5,
+                                    height: 1.3,
+                                    shadows: const [
+                                      Shadow(
+                                          color: Colors.black87, blurRadius: 8),
+                                    ],
+                                  ),
+                                ),
                               ),
                             ),
-                            const SizedBox(height: 6),
+                            const SizedBox(height: 4),
                             Text(
                               'Track ${_currentIndex + 1} of ${_queue.length}',
                               style:
