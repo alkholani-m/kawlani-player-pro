@@ -485,7 +485,7 @@ object KawlaniExoEngine {
                 if (p != null && p.isPlaying) {
                     emitState()
                 }
-                mainHandler.postDelayed(this, 200L)
+                mainHandler.postDelayed(this, 350L)
             }
         }
         progressRunnable = r

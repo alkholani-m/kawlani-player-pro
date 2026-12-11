@@ -15,16 +15,20 @@ class KawlaniCircularViperEmblem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = AppThemeController.activeTheme.value.primaryColor;
-    return SizedBox(
-      width: size,
-      height: size,
-      child: CustomPaint(
-        painter: _StaticCircularViperPainter(
-          accent: accent,
-          isFab: isFab,
-        ),
-      ),
+    return ValueListenableBuilder<AppThemePreset>(
+      valueListenable: AppThemeController.activeTheme,
+      builder: (context, preset, _) {
+        return SizedBox(
+          width: size,
+          height: size,
+          child: CustomPaint(
+            painter: _StaticCircularViperPainter(
+              accent: preset.primaryColor,
+              isFab: isFab,
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -130,16 +134,20 @@ class KawlaniViperScrollHandle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = AppThemeController.activeTheme.value.primaryColor;
-    return SizedBox(
-      width: width,
-      height: height,
-      child: CustomPaint(
-        painter: _ViperScrollHandlePainter(
-          accent: accent,
-          isDragging: isDragging,
-        ),
-      ),
+    return ValueListenableBuilder<AppThemePreset>(
+      valueListenable: AppThemeController.activeTheme,
+      builder: (context, preset, _) {
+        return SizedBox(
+          width: width,
+          height: height,
+          child: CustomPaint(
+            painter: _ViperScrollHandlePainter(
+              accent: preset.primaryColor,
+              isDragging: isDragging,
+            ),
+          ),
+        );
+      },
     );
   }
 }

@@ -13,6 +13,7 @@ import io.flutter.plugin.platform.PlatformView
 
 @OptIn(UnstableApi::class)
 class KawlaniVideoPlatformView(context: Context) : PlatformView {
+    private val aspectFrame: AspectRatioFrameLayout?
     private val playerView: PlayerView = PlayerView(context).apply {
         useController = false
         isClickable = false
@@ -30,10 +31,17 @@ class KawlaniVideoPlatformView(context: Context) : PlatformView {
 
     init {
         activeView = this
+        aspectFrame = playerView.findViewById(androidx.media3.ui.R.id.exo_content_frame)
     }
 
     fun rebindPlayer(newPlayer: ExoPlayer) {
         playerView.player = newPlayer
+    }
+
+    fun presetAspectRatio(width: Int, height: Int) {
+        if (width > 0 && height > 0) {
+            aspectFrame?.setAspectRatio(width.toFloat() / height.toFloat())
+        }
     }
 
     fun setFitMode(mode: String) {

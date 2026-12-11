@@ -299,6 +299,11 @@ class MainActivity : FlutterActivity() {
                         val rawPaths = (args["paths"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
                         val startIndex = (args["startIndex"] as? Number)?.toInt() ?: 0
                         val resumeMs = (args["resumeMs"] as? Number)?.toLong() ?: 0L
+                        val presetW = (args["width"] as? Number)?.toInt() ?: 0
+                        val presetH = (args["height"] as? Number)?.toInt() ?: 0
+                        if (presetW > 0 && presetH > 0) {
+                            KawlaniVideoPlatformView.activeView?.presetAspectRatio(presetW, presetH)
+                        }
                         KawlaniExoEngine.setPlaylistAndPlay(this, rawPaths, startIndex, resumeMs)
                         result.success(true)
                     }
